@@ -1,13 +1,13 @@
 name: Notify Telegram PR
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, ready_for_review, reopened, closed]
   schedule:
     - cron: "0 10 * * *"
   workflow_dispatch:
 jobs:
   notify:
-    uses: rubykatzen/baseline/.github/workflows/notify-telegram-pr-shared.yml@v0.19.0
+    uses: rubykatzen/baseline/.github/workflows/notify-telegram-pr-shared.yml@v0.19.1
     with:
       telegram-chat-id: ${{ vars.TELEGRAM_CHAT_ID }}
     secrets:
