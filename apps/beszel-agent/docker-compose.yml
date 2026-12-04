@@ -3,19 +3,26 @@ x-vault-env: &vault-env
 x-vault-devices: &vault-devices
   - ${DISK_1_DEVICE:-/dev/null}:${DISK_1_DEVICE:-/dev/null}
   - ${DISK_2_DEVICE:-/dev/null}:${DISK_2_DEVICE:-/dev/null}
+  - ${DISK_3_DEVICE:-/dev/null}:${DISK_3_DEVICE:-/dev/null}
+  - ${DISK_4_DEVICE:-/dev/null}:${DISK_4_DEVICE:-/dev/null}
+  - ${DISK_5_DEVICE:-/dev/null}:${DISK_5_DEVICE:-/dev/null}
+  - ${DISK_6_DEVICE:-/dev/null}:${DISK_6_DEVICE:-/dev/null}
+  - ${DISK_7_DEVICE:-/dev/null}:${DISK_7_DEVICE:-/dev/null}
+  - ${DISK_8_DEVICE:-/dev/null}:${DISK_8_DEVICE:-/dev/null}
+  - ${DISK_9_DEVICE:-/dev/null}:${DISK_9_DEVICE:-/dev/null}
 x-internal-env: &internal-env
   PORT: 45876
 services:
   beszel-agent:
-    image: "henrygd/beszel-agent:alpine"
+    image: henrygd/beszel-agent:alpine
     extends:
       file: ../common.yml
       service: host
+    environment:
+      <<: [*vault-env, *internal-env]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /home:/extra-filesystems/home:ro
-    environment:
-      <<: [*vault-env, *internal-env]
     cap_add:
       - SYS_RAWIO # required for S.M.A.R.T. data
       - SYS_ADMIN # required for NVMe S.M.A.R.T. data
