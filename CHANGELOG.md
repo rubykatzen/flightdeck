@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/rubykatzen/flightdeck/compare/v1.4.3...v1.5.0) (2026-12-04)
+
+
+### Features
+
+* **beszel-agent:** support up to 9 disk devices ([#237](https://github.com/rubykatzen/flightdeck/issues/237)) ([59ab610](https://github.com/rubykatzen/flightdeck/commit/59ab61024a1500afc167abd271427ed08233579b))
+
 ## [1.4.3](https://github.com/rubykatzen/flightdeck/compare/v1.4.2...v1.4.3) (2026-10-12)
 
 
