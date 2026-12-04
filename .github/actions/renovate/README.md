@@ -23,7 +23,7 @@ jobs:
           # tailscale-oauth-secret: ${{ secrets.TAILSCALE_OAUTH_SECRET }}    # required only if tailscale-oauth-client-id is set
       - name: Notify Telegram
         if: steps.renovate.outputs.updated == 'true'
-        uses: rubykatzen/baseline/.github/actions/send-telegram-message@v0.17.0
+        uses: rubykatzen/baseline/.github/actions/send-telegram-message@v0.19.1
         with:
           message: ${{ steps.renovate.outputs.telegram-message }}
           telegram-bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
