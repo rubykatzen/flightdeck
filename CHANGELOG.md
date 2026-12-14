@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/rubykatzen/flightdeck/compare/v1.5.0...v1.6.0) (2026-12-14)
+
+
+### Features
+
+* **traefik:** resolve host.docker.internal to the docker host ([#240](https://github.com/rubykatzen/flightdeck/issues/240)) ([ad83c3a](https://github.com/rubykatzen/flightdeck/commit/ad83c3a31b510448c938edca16dbc42458dd8f19))
+
 ## [1.5.0](https://github.com/rubykatzen/flightdeck/compare/v1.4.3...v1.5.0) (2026-12-04)
 
 
