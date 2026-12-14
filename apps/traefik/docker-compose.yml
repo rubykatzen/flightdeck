@@ -37,6 +37,8 @@ services:
       - ${DATA_DIR}:/letsencrypt
     networks:
       - traefik
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
