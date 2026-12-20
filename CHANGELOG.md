@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/rubykatzen/flightdeck/compare/v1.6.0...v1.7.0) (2026-12-20)
+
+
+### Features
+
+* **heimdall:** replace the rybbit demo app with homepage ([#243](https://github.com/rubykatzen/flightdeck/issues/243)) ([a5be95c](https://github.com/rubykatzen/flightdeck/commit/a5be95ca4cac1548a3d4a6d1b9843cb296069fd7))
+
 ## [1.6.0](https://github.com/rubykatzen/flightdeck/compare/v1.5.0...v1.6.0) (2026-12-14)
 
 
