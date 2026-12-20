@@ -1,0 +1,5 @@
+asset: homepage.sops.env
+keys:
+  - heimdall
+env:
+  DOMAIN: ${DOMAIN}

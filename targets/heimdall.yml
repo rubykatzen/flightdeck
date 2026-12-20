@@ -4,9 +4,9 @@ apps:
   traefik:
     env_refs:
       - rubykatzen/flightdeck@latest:traefik.sops.env
-  rybbit:
+  homepage:
     env_refs:
-      - rubykatzen/flightdeck@latest:rybbit.sops.env
+      - rubykatzen/flightdeck@latest:homepage.sops.env
   cloudflared:
     env_refs:
       - rubykatzen/flightdeck@latest:cloudflared.sops.env
