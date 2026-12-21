@@ -2,7 +2,11 @@ include:
   - ../networks.yml
 services:
   databasus:
-    image: databasus/databasus
+    # Pinned: since v3.82.0 the S3 client signs Accept-Encoding, which Cloudflare
+    # rewrites before the request reaches Garage, so every request fails with
+    # "Invalid signature". v3.83.0 only exempts Google Cloud Storage. Unpin once
+    # upstream stops signing Accept-Encoding for every endpoint.
+    image: databasus/databasus:v3.81.0
     extends:
       file: ../common.yml
       service: main
