@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/rubykatzen/flightdeck/compare/v1.7.0...v1.8.0) (2026-12-23)
+
+
+### Features
+
+* **traefik:** add an unpublished tunnel entrypoint ([#246](https://github.com/rubykatzen/flightdeck/issues/246)) ([58ff24d](https://github.com/rubykatzen/flightdeck/commit/58ff24d1bf69ebefd0b87b3431886371a08de92f))
+
 ## [1.7.0](https://github.com/rubykatzen/flightdeck/compare/v1.6.0...v1.7.0) (2026-12-20)
 
 
