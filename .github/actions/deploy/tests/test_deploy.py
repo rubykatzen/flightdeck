@@ -389,6 +389,36 @@ class FakeConnection:
         self.uploads.append((local, remote))
 
 
+class BootstrapNetworkTest(unittest.TestCase):
+    def bootstrap(self, network, enable_ipv6=""):
+        fake = FakeConnection("deploy@host")
+        original_run = fake.run
+
+        def run(command, **kwargs):
+            result = original_run(command, **kwargs)
+            return SimpleNamespace(stdout=enable_ipv6) if "EnableIPv6" in command else result
+
+        fake.run = run
+        with patch("builtins.print") as fake_print:
+            deploy.bootstrap_network(fake, network)
+        return fake.commands, fake_print
+
+    def test_creates_the_traefik_network_with_ipv6(self):
+        commands, fake_print = self.bootstrap("traefik", "true\n")
+        self.assertIn("|| docker network create --ipv6 traefik", commands[0])
+        fake_print.assert_not_called()
+
+    def test_creates_other_networks_without_ipv6(self):
+        commands, _ = self.bootstrap("databases")
+        self.assertEqual(len(commands), 1)
+        self.assertIn("|| docker network create databases", commands[0])
+
+    def test_warns_when_an_existing_network_has_no_ipv6(self):
+        commands, fake_print = self.bootstrap("traefik", "false\n")
+        self.assertIn("::warning::", fake_print.call_args.args[0])
+        self.assertFalse(any("network rm" in command for command in commands))
+
+
 class LoginRegistryTest(unittest.TestCase):
     def test_does_nothing_without_a_token(self):
         fake = FakeConnection("deploy@host")
@@ -456,7 +486,7 @@ class DeployToHostTest(unittest.TestCase):
 
             joined = "\n".join(fake.commands)
             self.assertNotIn("docker login", joined)
-            self.assertIn("docker network create traefik", joined)
+            self.assertIn("docker network create --ipv6 traefik", joined)
             self.assertIn("docker network create databases", joined)
             self.assertIn("docker network create mcp", joined)
             self.assertIn("tar -xzf", joined)

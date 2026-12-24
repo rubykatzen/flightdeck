@@ -117,6 +117,20 @@ Variable names inside a compose file are always bare, never prefixed with the ap
 
 `traefik` and `databases` are created on the target host by [`deploy.py`](.github/actions/deploy/deploy.py) (derived from `apps/networks.yml`'s `external: true` entries); `internal` is created by Docker Compose itself.
 
+`traefik` is created with IPv6 enabled, which needs Docker Engine 27 or newer. Without it, Docker relays IPv6 clients to Traefik from the network's own gateway address. Traefik trusts that address, so it would accept a forged `X-Forwarded-For` from any IPv6 client.
+
+A deploy does not change a `traefik` network that already exists, it only prints a warning when IPv6 is missing. To migrate such a host, run this on it once; every app on the network is down in the meantime:
+
+```sh
+cd ~/flightdeck/current/apps
+apps=$(for env in */.env; do dirname "$env"; done)
+for app in $apps; do (cd "$app" && docker compose down); done
+docker network rm traefik && docker network create --ipv6 traefik
+for app in $apps; do (cd "$app" && docker compose up -d); done
+```
+
+`docker network rm` refuses to run while a container outside flightdeck is still attached; disconnect it first and reconnect it afterwards.
+
 ## Adding a New Application
 
 ### Step 1: Create App Directory

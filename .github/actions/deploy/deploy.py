@@ -36,6 +36,11 @@ from vault import decrypt_env, parse_dotenv
 
 APPS_BUNDLE_ASSET = "flightdeck-apps.zip"
 
+# Networks whose containers publish ports to the outside. Without IPv6 on
+# the network, Docker's userland proxy relays IPv6 clients from the
+# network's IPv4 gateway address, which hides the real client address.
+IPV6_NETWORKS = {"traefik"}
+
 
 class DeployError(Exception):
     pass
@@ -138,7 +143,24 @@ def expand_home(path, home):
 def bootstrap_host(connection, base_path, networks):
     connection.run(f"mkdir -p {shlex.quote(base_path)}/releases", hide=True)
     for network in networks:
-        connection.run(f"docker network create {shlex.quote(network)} >/dev/null 2>&1 || true", hide=True)
+        bootstrap_network(connection, network)
+
+
+def bootstrap_network(connection, network):
+    """Create the network unless it exists. An existing network is never
+    recreated here: enabling IPv6 on it means detaching every container,
+    so that stays a manual step (see README's "Network Architecture")."""
+    name = shlex.quote(network)
+    ipv6 = network in IPV6_NETWORKS
+    flags = "--ipv6 " if ipv6 else ""
+    connection.run(
+        f"docker network inspect {name} >/dev/null 2>&1 || docker network create {flags}{name} >/dev/null",
+        hide=True,
+    )
+    if ipv6:
+        result = connection.run(f"docker network inspect --format '{{{{.EnableIPv6}}}}' {name}", hide=True)
+        if result.stdout.strip() == "false":
+            print(f"::warning::Docker network {network} has no IPv6, recreate it (see README, Network Architecture)")
 
 
 def login_registry(connection):
