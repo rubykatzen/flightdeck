@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.0](https://github.com/rubykatzen/flightdeck/compare/v1.9.0...v1.10.0) (2026-12-25)
+
+
+### Features
+
+* **beszel-agent:** drop the hardcoded home mount ([#251](https://github.com/rubykatzen/flightdeck/issues/251)) ([dd06cac](https://github.com/rubykatzen/flightdeck/commit/dd06cacd420921de8ab147a5ec0c9d228085d70d))
+
 ## [1.9.0](https://github.com/rubykatzen/flightdeck/compare/v1.8.0...v1.9.0) (2026-12-25)
 
 
