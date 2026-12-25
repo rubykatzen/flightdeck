@@ -11,6 +11,7 @@ x-vault-devices: &vault-devices
   - ${DISK_8_DEVICE:-/dev/null}:${DISK_8_DEVICE:-/dev/null}
   - ${DISK_9_DEVICE:-/dev/null}:${DISK_9_DEVICE:-/dev/null}
 x-internal-env: &internal-env
+  DISK_USAGE_CACHE: 15m # do not keep waking spun-down disks
   PORT: 45876
 services:
   beszel-agent:
@@ -23,6 +24,15 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /home:/extra-filesystems/home:ro
+      - ${FS_1_PATH:-/dev/null}:${FS_1_PATH:+/extra-filesystems}/fs1__${FS_1_NAME:-fs1}:ro
+      - ${FS_2_PATH:-/dev/null}:${FS_2_PATH:+/extra-filesystems}/fs2__${FS_2_NAME:-fs2}:ro
+      - ${FS_3_PATH:-/dev/null}:${FS_3_PATH:+/extra-filesystems}/fs3__${FS_3_NAME:-fs3}:ro
+      - ${FS_4_PATH:-/dev/null}:${FS_4_PATH:+/extra-filesystems}/fs4__${FS_4_NAME:-fs4}:ro
+      - ${FS_5_PATH:-/dev/null}:${FS_5_PATH:+/extra-filesystems}/fs5__${FS_5_NAME:-fs5}:ro
+      - ${FS_6_PATH:-/dev/null}:${FS_6_PATH:+/extra-filesystems}/fs6__${FS_6_NAME:-fs6}:ro
+      - ${FS_7_PATH:-/dev/null}:${FS_7_PATH:+/extra-filesystems}/fs7__${FS_7_NAME:-fs7}:ro
+      - ${FS_8_PATH:-/dev/null}:${FS_8_PATH:+/extra-filesystems}/fs8__${FS_8_NAME:-fs8}:ro
+      - ${FS_9_PATH:-/dev/null}:${FS_9_PATH:+/extra-filesystems}/fs9__${FS_9_NAME:-fs9}:ro
     cap_add:
       - SYS_RAWIO # required for S.M.A.R.T. data
       - SYS_ADMIN # required for NVMe S.M.A.R.T. data

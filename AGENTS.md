@@ -187,6 +187,8 @@ If an app's env is entirely one kind, use a single anchor named for that kind (`
 
 The same split applies to non-`environment` fields too, whenever an app has vault-configurable values there - e.g. `apps/beszel-agent/docker-compose.yml`'s `devices:` list is vault-sourced (`DISK_1_DEVICE` through `DISK_9_DEVICE`, each defaulting to `/dev/null` when unset), so it's declared as `x-vault-devices: &vault-devices` and referenced with `devices: *vault-devices`. A YAML anchor isn't limited to a map - it can hold a list just as well. Name the anchor for the compose field it targets (`x-vault-{field}`) so it's still obvious at a glance which fields the app's vault interface actually touches.
 
+The same app's `volumes:` list also has vault-sourced slots, `FS_1_PATH`/`FS_1_NAME` through `FS_9_PATH`/`FS_9_NAME`: the mount point of an extra host filesystem to monitor and its display name in Beszel. They stay inline in the service because YAML cannot merge an anchored list with the fixed mounts. An unset slot mounts `/dev/null` outside `/extra-filesystems`, so the agent ignores it.
+
 ### Traefik Integration
 
 All apps use Traefik labels pattern:
