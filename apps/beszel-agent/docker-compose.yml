@@ -23,7 +23,6 @@ services:
       <<: [*vault-env, *internal-env]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-      - /home:/extra-filesystems/home__Home:ro
       - ${FS_1_PATH:-/dev/null}:${FS_1_PATH:+/extra-filesystems}/fs1__${FS_1_NAME:-fs1}:ro
       - ${FS_2_PATH:-/dev/null}:${FS_2_PATH:+/extra-filesystems}/fs2__${FS_2_NAME:-fs2}:ro
       - ${FS_3_PATH:-/dev/null}:${FS_3_PATH:+/extra-filesystems}/fs3__${FS_3_NAME:-fs3}:ro
