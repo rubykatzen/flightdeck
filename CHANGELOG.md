@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.0](https://github.com/rubykatzen/flightdeck/compare/v1.8.0...v1.9.0) (2026-12-25)
+
+
+### Features
+
+* **beszel-agent:** monitor extra host filesystems ([#249](https://github.com/rubykatzen/flightdeck/issues/249)) ([8dccc33](https://github.com/rubykatzen/flightdeck/commit/8dccc335b90ecd649980e0719acdbcdfea6ba83a))
+
 ## [1.8.0](https://github.com/rubykatzen/flightdeck/compare/v1.7.0...v1.8.0) (2026-12-23)
 
 
