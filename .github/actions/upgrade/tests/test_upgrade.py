@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -220,6 +221,8 @@ class FakeRouter:
     ):
         self.client = SimpleNamespace(set_missing_host_key_policy=lambda policy: None)
         self.commands = []
+        self.scheduler = {}
+        self.scheduler_policy = "ftp;reboot;read;write;policy;test;password;sniff;sensitive;romon"
         self.statuses = list(statuses or ["finding out latest version...", "New version is available"])
         self.values = {
             "/system resource get platform": "MikroTik",
@@ -235,6 +238,15 @@ class FakeRouter:
 
     def run(self, command, hide=False, in_stream=None, warn=False):
         self.commands.append(command)
+        if command.startswith("/system scheduler add "):
+            fields = dict(re.findall(r'([a-z-]+)=("[^"]*"|\S+)', command))
+            self.scheduler = {key: value.strip('"') for key, value in fields.items()}
+            return SimpleNamespace(stdout="")
+        if command.startswith(':put [/system scheduler get [find name="flightdeck-upgrade"] '):
+            field = command.rsplit(" ", 1)[1][:-1]
+            if field == "policy":
+                return SimpleNamespace(stdout=self.scheduler_policy + "\r\n")
+            return SimpleNamespace(stdout=self.scheduler.get(field, "") + "\r\n")
         if command == ":put [/system package update get status]":
             return SimpleNamespace(stdout=self.statuses.pop(0) + "\r\n")
         if command.startswith(":put ["):
@@ -361,6 +373,34 @@ class UpgradeRouterOSTest(unittest.TestCase):
 
         self.assertEqual(result["packages"], [])
         self.assertFalse(any(command.startswith("/system scheduler add") for command in router.commands))
+
+    def test_fails_when_routeros_rejects_the_scheduler_entry(self):
+        router = FakeRouter(statuses=["New version is available", "Downloaded, please reboot router to upgrade it"])
+        original_run = router.run
+
+        def rejecting_run(command, **kwargs):
+            if command.startswith("/system scheduler add "):
+                router.commands.append(command)
+                return SimpleNamespace(stdout="invalid date (/system/scheduler/add (start-date); line 1)\r\n")
+            return original_run(command, **kwargs)
+
+        router.run = rejecting_run
+        with (
+            patch.object(upgrade, "connect", return_value=router),
+            patch.object(upgrade.time, "sleep"),
+            self.assertRaisesRegex(upgrade.UpgradeError, "could not schedule the reboot: invalid date"),
+        ):
+            upgrade.upgrade_host(ROUTER, UNIT)
+
+    def test_fails_when_the_scheduler_entry_cannot_reboot(self):
+        router = FakeRouter(statuses=["New version is available", "Downloaded, please reboot router to upgrade it"])
+        router.scheduler_policy = "read;write;test"
+        with (
+            patch.object(upgrade, "connect", return_value=router),
+            patch.object(upgrade.time, "sleep"),
+            self.assertRaisesRegex(upgrade.UpgradeError, "lacks the reboot policy"),
+        ):
+            upgrade.upgrade_host(ROUTER, UNIT)
 
     def test_fails_on_an_error_status(self):
         router = FakeRouter(statuses=["ERROR: could not resolve dns name"])

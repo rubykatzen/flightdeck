@@ -286,13 +286,30 @@ def schedule_routeros_reboot(connection, reboot_at, on_event=ROUTEROS_REBOOT):
     )
     time_zone = routeros_get(connection, "/system clock get time-zone-name")
     when = next_reboot(now, reboot_at)
+    start_date = format_routeros_date(when.date(), iso)
     remove_routeros_scheduler(connection)
-    connection.run(
-        f"/system scheduler add name={ROUTEROS_SCHEDULER} start-date={format_routeros_date(when.date(), iso)} "
+    output = connection.run(
+        f"/system scheduler add name={ROUTEROS_SCHEDULER} start-date={start_date} "
         f'start-time={reboot_at}:00 interval=0 on-event="{on_event}" comment="flightdeck upgrade"',
         hide=True,
-    )
+    ).stdout.strip()
+    verify_routeros_scheduler(connection, start_date, on_event, output)
     return f"{when.date().isoformat()} {reboot_at} {time_zone}"
+
+
+def verify_routeros_scheduler(connection, start_date, on_event, add_output):
+    """RouterOS exits 0 over SSH even when a command fails, printing the
+    error instead, so read the entry back rather than trusting the exit
+    code. Its policy, inherited from the connecting user, must include
+    reboot, or the scheduled reboot would fail silently."""
+    found = {
+        field: routeros_get(connection, f'/system scheduler get [find name="{ROUTEROS_SCHEDULER}"] {field}')
+        for field in ("start-date", "on-event", "policy")
+    }
+    if found["start-date"] != start_date or found["on-event"] != on_event:
+        raise UpgradeError(f"could not schedule the reboot: {add_output or found}")
+    if "reboot" not in found["policy"].split(";"):
+        raise UpgradeError(f"scheduled reboot lacks the reboot policy ({found['policy']}); connect as a full-group user")
 
 
 def upgrade_routeros(host):
