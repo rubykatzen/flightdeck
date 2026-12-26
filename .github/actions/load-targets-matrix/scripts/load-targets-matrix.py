@@ -10,8 +10,9 @@ import yaml
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 REBOOT_AT_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
-HOST_FIELDS = ("address", "os", "reboot_at")
-SUPPORTED_OS = ("ubuntu",)
+HOST_FIELDS = ("address", "os", "reboot_at", "via")
+SUPPORTED_OS = ("ubuntu", "routeros")
+APP_FIELDS = ("app_refs", "apps", "sops_age_key_secret")
 
 
 class ManifestError(Exception):
@@ -61,6 +62,8 @@ def validate_host(name, index, host):
         raise ManifestError(f"{label} has unknown fields: {', '.join(unknown)}")
     if not isinstance(host.get("address"), str) or not host["address"]:
         raise ManifestError(f"{label} must set address to a non-empty string")
+    if "via" in host and (not isinstance(host["via"], str) or not host["via"]):
+        raise ManifestError(f"{label} must set via to a non-empty user@host string")
     if "os" not in host:
         if "reboot_at" in host:
             raise ManifestError(f"{label} sets reboot_at without os")
@@ -72,17 +75,31 @@ def validate_host(name, index, host):
         raise ManifestError(f'{label} must set reboot_at to a quoted "HH:MM" string')
 
 
+def host_os(host):
+    return host.get("os") if isinstance(host, dict) else None
+
+
 def validate_target(name, manifest):
     if not isinstance(manifest.get("hosts"), list) or not manifest["hosts"]:
         raise ManifestError(f"target {name!r} must set hosts to a non-empty list")
     for index, host in enumerate(manifest["hosts"]):
         validate_host(name, index, host)
+    if not isinstance(manifest.get("ssh_private_key_secret"), str) or not manifest["ssh_private_key_secret"]:
+        raise ManifestError(f"target {name!r} must set ssh_private_key_secret to a non-empty string")
+    host_systems = [host_os(host) for host in manifest["hosts"]]
+    if not any(field in manifest for field in APP_FIELDS):
+        if None in host_systems:
+            raise ManifestError(
+                f"target {name!r} has no apps, so every host must set os to be upgraded; "
+                f"otherwise set {', '.join(APP_FIELDS)}"
+            )
+        return
+    if "routeros" in host_systems:
+        raise ManifestError(f"target {name!r} runs apps, so its hosts cannot use os routeros")
     if not isinstance(manifest.get("app_refs"), list) or not manifest["app_refs"]:
         raise ManifestError(f"target {name!r} must set app_refs to a non-empty list")
     if not isinstance(manifest.get("apps"), dict) or not manifest["apps"]:
         raise ManifestError(f"target {name!r} must set apps to a non-empty object")
-    if not isinstance(manifest.get("ssh_private_key_secret"), str) or not manifest["ssh_private_key_secret"]:
-        raise ManifestError(f"target {name!r} must set ssh_private_key_secret to a non-empty string")
     if not isinstance(manifest.get("sops_age_key_secret"), str) or not manifest["sops_age_key_secret"]:
         raise ManifestError(f"target {name!r} must set sops_age_key_secret to a non-empty string")
 

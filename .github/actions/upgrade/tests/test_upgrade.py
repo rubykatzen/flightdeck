@@ -201,6 +201,127 @@ class UpgradeHostTest(unittest.TestCase):
         self.assertFalse(any(command.startswith("rm -f") for command in after.commands))
 
 
+ROUTER = {"address": "admin@192.168.88.1", "os": "routeros", "reboot_at": "04:00", "via": "root@100.75.53.13"}
+
+
+class FakeRouter:
+    """Stand-in for a RouterOS SSH session. `statuses` is consumed one
+    value per status poll; the rest answers `:put [...]` reads."""
+
+    def __init__(self, installed="7.16.1", latest="7.16.2", statuses=None, date="2026-12-26", time="21:30:00"):
+        self.client = SimpleNamespace(set_missing_host_key_policy=lambda policy: None)
+        self.commands = []
+        self.statuses = list(statuses or ["finding out latest version...", "New version is available"])
+        self.values = {
+            "/system resource get platform": "MikroTik",
+            "/system package update get installed-version": installed,
+            "/system package update get latest-version": latest,
+            "/system clock get date": date,
+            "/system clock get time": time,
+            "/system clock get time-zone-name": "Europe/Berlin",
+        }
+
+    def run(self, command, hide=False, in_stream=None, warn=False):
+        self.commands.append(command)
+        if command == ":put [/system package update get status]":
+            return SimpleNamespace(stdout=self.statuses.pop(0) + "\r\n")
+        if command.startswith(":put ["):
+            return SimpleNamespace(stdout=self.values[command[6:-1]] + "\r\n")
+        return SimpleNamespace(stdout="")
+
+
+class ConnectTest(unittest.TestCase):
+    def test_connects_through_the_via_jump_host(self):
+        with patch.object(upgrade, "Connection") as fake_connection:
+            upgrade.connect(ROUTER)
+        self.assertEqual(fake_connection.call_args_list[0].args, ("root@100.75.53.13",))
+        self.assertEqual(fake_connection.call_args_list[1].args, ("admin@192.168.88.1",))
+        self.assertIs(fake_connection.call_args_list[1].kwargs["gateway"], fake_connection.return_value)
+
+    def test_connects_directly_without_via(self):
+        with patch.object(upgrade, "Connection") as fake_connection:
+            upgrade.connect(HOST)
+        self.assertIsNone(fake_connection.call_args.kwargs["gateway"])
+
+
+class RouterOSClockTest(unittest.TestCase):
+    def test_parses_the_iso_date_of_routeros_7_10_and_later(self):
+        now, iso = upgrade.parse_routeros_clock("2026-12-26", "21:30:05")
+        self.assertEqual(now, upgrade.datetime(2026, 12, 26, 21, 30, 5))
+        self.assertTrue(iso)
+
+    def test_parses_the_older_month_name_date(self):
+        now, iso = upgrade.parse_routeros_clock("dec/26/2026", "21:30:05")
+        self.assertEqual(now, upgrade.datetime(2026, 12, 26, 21, 30, 5))
+        self.assertFalse(iso)
+        self.assertEqual(upgrade.format_routeros_date(now.date(), iso), "dec/26/2026")
+
+    def test_next_reboot_is_today_when_still_ahead_otherwise_tomorrow(self):
+        now = upgrade.datetime(2026, 12, 26, 2, 0)
+        self.assertEqual(upgrade.next_reboot(now, "04:00"), upgrade.datetime(2026, 12, 26, 4, 0))
+        self.assertEqual(upgrade.next_reboot(now, "01:30"), upgrade.datetime(2026, 12, 27, 1, 30))
+        self.assertEqual(upgrade.next_reboot(upgrade.datetime(2026, 12, 31, 23, 0), "04:00").date().isoformat(), "2027-01-01")
+
+
+class UpgradeRouterOSTest(unittest.TestCase):
+    def test_downloads_the_new_version_and_schedules_the_installing_reboot(self):
+        router = FakeRouter(
+            statuses=[
+                "finding out latest version...",
+                "New version is available",
+                "downloading",
+                "Downloaded, please reboot router to upgrade it",
+            ]
+        )
+        with patch.object(upgrade, "connect", return_value=router), patch.object(upgrade.time, "sleep"):
+            result = upgrade.upgrade_host(ROUTER, UNIT)
+
+        self.assertEqual(
+            result,
+            {
+                "host": "admin@192.168.88.1",
+                "packages": [{"name": "routeros", "before": "7.16.1", "after": "7.16.2"}],
+                "reboot_at": "2026-12-27 04:00 Europe/Berlin",
+            },
+        )
+        self.assertIn("/system package update download", router.commands)
+        self.assertIn('/system scheduler remove [find name="flightdeck-upgrade"]', router.commands)
+        self.assertIn(
+            "/system scheduler add name=flightdeck-upgrade start-date=2026-12-27 start-time=04:00:00 "
+            'interval=0 on-event="/system reboot" comment="flightdeck upgrade"',
+            router.commands,
+        )
+
+    def test_writes_the_start_date_in_the_routers_own_date_style(self):
+        router = FakeRouter(date="dec/26/2026", time="01:00:00", statuses=["New version is available", "Downloaded, please reboot router to upgrade it"])
+        with patch.object(upgrade, "connect", return_value=router), patch.object(upgrade.time, "sleep"):
+            result = upgrade.upgrade_host(ROUTER, UNIT)
+
+        self.assertEqual(result["reboot_at"], "2026-12-26 04:00 Europe/Berlin")
+        self.assertTrue(any("start-date=dec/26/2026 " in command for command in router.commands))
+
+    def test_does_nothing_but_clean_up_when_already_up_to_date(self):
+        router = FakeRouter(latest="7.16.1", statuses=["System is already up to date"])
+        with patch.object(upgrade, "connect", return_value=router):
+            result = upgrade.upgrade_host(ROUTER, UNIT)
+
+        self.assertEqual(result, {"host": "admin@192.168.88.1", "packages": [], "reboot_at": None})
+        self.assertNotIn("/system package update download", router.commands)
+        self.assertFalse(any(command.startswith("/system scheduler add") for command in router.commands))
+        self.assertIn('/system scheduler remove [find name="flightdeck-upgrade"]', router.commands)
+
+    def test_fails_on_an_error_status(self):
+        router = FakeRouter(statuses=["ERROR: could not resolve dns name"])
+        with patch.object(upgrade, "connect", return_value=router), self.assertRaisesRegex(upgrade.UpgradeError, "could not resolve"):
+            upgrade.upgrade_host(ROUTER, UNIT)
+
+    def test_rejects_a_host_that_is_not_a_mikrotik(self):
+        router = FakeRouter()
+        router.values["/system resource get platform"] = "Linux"
+        with patch.object(upgrade, "connect", return_value=router), self.assertRaisesRegex(upgrade.UpgradeError, "platform 'Linux'"):
+            upgrade.upgrade_host(ROUTER, UNIT)
+
+
 class MainTest(unittest.TestCase):
     def _run_main(self, directory, manifest_text):
         manifest_path = Path(directory) / "mainframe.yml"

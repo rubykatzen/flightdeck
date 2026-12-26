@@ -6,12 +6,15 @@ renovate.py, but it never touches apps, releases, or vaults.
 
 A host opts in by being an object with `os` and `reboot_at` in the target
 manifest's `hosts` list; a plain `user@host` string (or an object without
-`os`) is skipped. Only `os: ubuntu` is supported so far.
+`os`) is skipped. `os` is `ubuntu` or `routeros`. An optional `via` names
+an SSH jump host for devices the runner cannot reach directly.
 
 Installing and rebooting are deliberately separate: GitHub does not
 guarantee when a scheduled workflow starts, so packages are installed
-whenever this run happens, and the host's own clock (`shutdown -r HH:MM`)
-takes care of the reboot.
+(or, on RouterOS, downloaded) whenever this run happens, and the host's
+own clock takes care of the reboot: `shutdown -r HH:MM` on Ubuntu, a
+one-shot `/system scheduler` entry on RouterOS, where the reboot is what
+installs the downloaded version.
 
 The apt run must survive a dropped SSH connection, because it may
 upgrade Tailscale (which carries that connection) or OpenSSH itself. It
@@ -40,7 +43,8 @@ import os
 import shlex
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from datetime import time as clock_time
 from pathlib import Path
 
 import paramiko
@@ -73,6 +77,9 @@ apt-get -o DPkg::Lock::Timeout=1800 \\
 
 INSTALLED_PACKAGES = "dpkg-query -W -f='${db:Status-Abbrev}\\t${binary:Package}\\t${Version}\\n'"
 
+ROUTEROS_SCHEDULER = "flightdeck-upgrade"
+ROUTEROS_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
 SCHEDULED_REBOOT = (
     "usec=$(sed -n 's/^USEC=//p' /run/systemd/shutdown/scheduled) && "
     "date -d \"@$((usec / 1000000))\" '+%Y-%m-%d %H:%M %Z'"
@@ -93,8 +100,14 @@ def upgradable_hosts(hosts):
     return [host for host in hosts if isinstance(host, dict) and host.get("os")]
 
 
-def connect(address):
-    connection = Connection(address, connect_timeout=CONNECT_TIMEOUT)
+def connect(host):
+    """Open a connection to a `hosts` entry, through its `via` jump host
+    when it sets one."""
+    gateway = None
+    if isinstance(host, dict) and host.get("via"):
+        gateway = Connection(host["via"], connect_timeout=CONNECT_TIMEOUT)
+        gateway.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connection = Connection(host_address(host), connect_timeout=CONNECT_TIMEOUT, gateway=gateway)
     connection.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     return connection
 
@@ -145,13 +158,14 @@ def start_upgrade(connection, unit):
     return log, status
 
 
-def wait_for_status(address, status, timeout=UPGRADE_TIMEOUT, interval=POLL_INTERVAL):
+def wait_for_status(host, status, timeout=UPGRADE_TIMEOUT, interval=POLL_INTERVAL):
     """Poll for the unit's exit status, opening a fresh connection each
     time, since the upgrade may restart the network path or sshd."""
+    address = host_address(host)
     deadline = time.monotonic() + timeout
     while True:
         try:
-            connection = connect(address)
+            connection = connect(host)
             output = connection.run(f"cat {shlex.quote(status)} 2>/dev/null || true", hide=True).stdout.strip()
             if output:
                 return connection, int(output)
@@ -174,15 +188,15 @@ def schedule_reboot(connection, reboot_at):
     return connection.run(SCHEDULED_REBOOT, hide=True).stdout.strip()
 
 
-def upgrade_host(host, unit):
+def upgrade_ubuntu(host, unit):
     address = host_address(host)
-    connection = connect(address)
+    connection = connect(host)
     check_host(connection, address, host["os"])
     before = installed_packages(connection)
     log, status = start_upgrade(connection, unit)
     connection.close()
 
-    connection, exit_code = wait_for_status(address, status)
+    connection, exit_code = wait_for_status(host, status)
     if exit_code != 0:
         tail = connection.run(f"tail -n 40 {shlex.quote(log)}", hide=True, warn=True).stdout
         raise UpgradeError(f"{address}: upgrade failed with exit code {exit_code}, log in {log}:\n{tail}")
@@ -190,6 +204,113 @@ def upgrade_host(host, unit):
     reboot_at = schedule_reboot(connection, host["reboot_at"])
     connection.run(f"rm -f {STATE_DIR}/{shlex.quote(unit)}.*", hide=True)
     return {"host": address, "packages": package_changes(before, after), "reboot_at": reboot_at}
+
+
+def routeros_get(connection, expression):
+    return connection.run(f":put [{expression}]", hide=True).stdout.strip()
+
+
+def check_routeros(connection, address):
+    platform = routeros_get(connection, "/system resource get platform")
+    if platform != "MikroTik":
+        raise UpgradeError(f"{address}: manifest says os 'routeros', host reports platform {platform!r}")
+
+
+def wait_for_routeros_status(connection, address, done, timeout=UPGRADE_TIMEOUT, interval=POLL_INTERVAL):
+    """Poll `/system package update`'s status until `done(status)` holds.
+    RouterOS reports a failed check or download as a status starting with
+    ERROR rather than as a failed command."""
+    deadline = time.monotonic() + timeout
+    while True:
+        status = routeros_get(connection, "/system package update get status")
+        if status.upper().startswith("ERROR"):
+            raise UpgradeError(f"{address}: {status}")
+        if done(status):
+            return status
+        if time.monotonic() >= deadline:
+            raise UpgradeError(f"{address}: RouterOS update still {status!r} after {timeout // 60} minutes")
+        time.sleep(interval)
+
+
+def parse_routeros_clock(date_text, time_text):
+    """RouterOS 7.10 and later print the date as 2026-12-26, older versions
+    as dec/26/2026. Returns the local datetime and whether it was ISO, so
+    the scheduler's start-date can be written back in the same style."""
+    if "-" in date_text:
+        day = datetime.strptime(date_text, "%Y-%m-%d").date()
+        iso = True
+    else:
+        month, day_of_month, year = date_text.split("/")
+        day = datetime(int(year), ROUTEROS_MONTHS.index(month.lower()) + 1, int(day_of_month)).date()
+        iso = False
+    return datetime.combine(day, clock_time.fromisoformat(time_text)), iso
+
+
+def format_routeros_date(day, iso):
+    if iso:
+        return day.isoformat()
+    return f"{ROUTEROS_MONTHS[day.month - 1]}/{day.day:02d}/{day.year}"
+
+
+def next_reboot(now, reboot_at):
+    hour, minute = (int(part) for part in reboot_at.split(":"))
+    when = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return when if when > now else when + timedelta(days=1)
+
+
+def remove_routeros_scheduler(connection):
+    connection.run(f'/system scheduler remove [find name="{ROUTEROS_SCHEDULER}"]', hide=True)
+
+
+def schedule_routeros_reboot(connection, reboot_at):
+    """Replace any earlier flightdeck reboot with a one-shot scheduler entry
+    at the next `reboot_at` on the router's own clock. Returns the
+    scheduled local time as text."""
+    now, iso = parse_routeros_clock(
+        routeros_get(connection, "/system clock get date"),
+        routeros_get(connection, "/system clock get time"),
+    )
+    time_zone = routeros_get(connection, "/system clock get time-zone-name")
+    when = next_reboot(now, reboot_at)
+    remove_routeros_scheduler(connection)
+    connection.run(
+        f"/system scheduler add name={ROUTEROS_SCHEDULER} start-date={format_routeros_date(when.date(), iso)} "
+        f'start-time={reboot_at}:00 interval=0 on-event="/system reboot" comment="flightdeck upgrade"',
+        hide=True,
+    )
+    return f"{when.date().isoformat()} {reboot_at} {time_zone}"
+
+
+def upgrade_routeros(host):
+    """Download the newest RouterOS version from the router's configured
+    update channel and schedule the reboot that installs it. A version
+    downloaded by an earlier run but not yet installed is scheduled and
+    reported again."""
+    address = host_address(host)
+    connection = connect(host)
+    check_routeros(connection, address)
+    connection.run("/system package update check-for-updates once", hide=True)
+    wait_for_routeros_status(connection, address, lambda status: "finding out" not in status.lower())
+    installed = routeros_get(connection, "/system package update get installed-version")
+    latest = routeros_get(connection, "/system package update get latest-version")
+    if not latest or latest == installed:
+        remove_routeros_scheduler(connection)
+        return {"host": address, "packages": [], "reboot_at": None}
+
+    connection.run("/system package update download", hide=True)
+    wait_for_routeros_status(connection, address, lambda status: status.lower().startswith("downloaded"))
+    reboot_at = schedule_routeros_reboot(connection, host["reboot_at"])
+    return {
+        "host": address,
+        "packages": [{"name": "routeros", "before": installed, "after": latest}],
+        "reboot_at": reboot_at,
+    }
+
+
+def upgrade_host(host, unit):
+    if host["os"] == "routeros":
+        return upgrade_routeros(host)
+    return upgrade_ubuntu(host, unit)
 
 
 def write_github_output(name, value):

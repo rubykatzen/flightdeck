@@ -134,8 +134,20 @@ def archive_release(release_dir, work_dir):
 def host_address(host):
     """A target's `hosts` entry is either a plain `user@host` string or an
     object whose `address` holds that string (the object form adds
-    `upgrade`-only fields such as `os` and `reboot_at`)."""
+    `upgrade`-only fields such as `os` and `reboot_at`, and `via`)."""
     return host["address"] if isinstance(host, dict) else host
+
+
+def connect(host):
+    """Open a connection to a `hosts` entry, through its `via` jump host
+    when it sets one."""
+    gateway = None
+    if isinstance(host, dict) and host.get("via"):
+        gateway = Connection(host["via"])
+        gateway.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connection = Connection(host_address(host), gateway=gateway)
+    connection.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    return connection
 
 
 def expand_home(path, home):
@@ -204,8 +216,7 @@ def prune_releases(connection, releases_path, keep_releases):
 
 
 def deploy_to_host(host, archive_path, apps, networks, config, release_name):
-    connection = Connection(host)
-    connection.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connection = connect(host)
 
     home = connection.run("echo $HOME", hide=True).stdout.strip()
     base_path = expand_home(config.get("path", "~/flightdeck"), home)
@@ -268,6 +279,11 @@ def main():
     stdin_config = json.load(sys.stdin)
     manifest_path = Path(stdin_config["target_manifest"])
     config = load_target(manifest_path)
+    write_github_output("target_name", manifest_path.stem)
+    if not config.get("apps") and not config.get("app_refs"):
+        print(f"target {manifest_path.stem!r} has no apps, skipping")
+        write_github_output("deployed", "false")
+        return
     config["sops_age_key"] = stdin_config.get("sops_age_key")
     validate_config(config)
     with tempfile.TemporaryDirectory(prefix="flightdeck-deploy-") as raw_dir:
@@ -287,10 +303,9 @@ def main():
         apps = list(config["apps"])
 
         for host in config["hosts"]:
-            address = host_address(host)
-            print(f"Deploying to {address}")
-            deploy_to_host(address, archive_path, apps, networks, config, release_name)
-    write_github_output("target_name", manifest_path.stem)
+            print(f"Deploying to {host_address(host)}")
+            deploy_to_host(host, archive_path, apps, networks, config, release_name)
+    write_github_output("deployed", "true")
 
 
 if __name__ == "__main__":

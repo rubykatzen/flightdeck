@@ -49,8 +49,20 @@ from fabric import Connection
 def host_address(host):
     """A target's `hosts` entry is either a plain `user@host` string or an
     object whose `address` holds that string (the object form adds
-    `upgrade`-only fields such as `os` and `reboot_at`)."""
+    `upgrade`-only fields such as `os` and `reboot_at`, and `via`)."""
     return host["address"] if isinstance(host, dict) else host
+
+
+def connect(host):
+    """Open a connection to a `hosts` entry, through its `via` jump host
+    when it sets one."""
+    gateway = None
+    if isinstance(host, dict) and host.get("via"):
+        gateway = Connection(host["via"])
+        gateway.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connection = Connection(host_address(host), gateway=gateway)
+    connection.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    return connection
 
 
 def expand_home(path, home):
@@ -127,8 +139,7 @@ def image_transitions(before, after):
 
 
 def renovate_host(host, base_path, app):
-    connection = Connection(host)
-    connection.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connection = connect(host)
     home = connection.run("echo $HOME", hide=True).stdout.strip()
     compose_dir = shlex.quote(f"{expand_home(base_path, home)}/current/apps/{app}")
     before = container_snapshot(connection, compose_dir)
@@ -145,8 +156,7 @@ def renovate_host(host, base_path, app):
 
 
 def prune_host(host):
-    connection = Connection(host)
-    connection.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connection = connect(host)
     connection.run("docker container prune -f && docker image prune -a -f")
 
 
@@ -179,12 +189,13 @@ def main():
 
     base_path = target.get("path", "~/flightdeck")
     updated = []
-    for host in map(host_address, target["hosts"]):
+    for host in target["hosts"]:
+        address = host_address(host)
         for app in matching_apps:
-            print(f"Renovating {app} on {host}")
+            print(f"Renovating {app} on {address}")
             changes = renovate_host(host, base_path, app)
             if changes:
-                updated.append({"app": app, "host": host, "changes": changes})
+                updated.append({"app": app, "host": address, "changes": changes})
         prune_host(host)
 
     write_github_output("updated", "true" if updated else "false")

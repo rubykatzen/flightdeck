@@ -20,7 +20,9 @@ A target server needs only:
 - **Docker Compose** >= 2.0
 - SSH access for the deploy key configured in that target's `ssh_private_key_secret`
 
-A host opted into [`upgrade`](#upgrade) must also run Ubuntu with systemd, and the key must connect as `root`.
+A target that only exists for [`upgrade`](#upgrade) needs neither Docker nor Docker Compose.
+
+An Ubuntu host opted into [`upgrade`](#upgrade) must run systemd, and the key must connect as `root`. A RouterOS host needs a user in the `full` group with the key imported.
 
 ## Automated Deploy
 
@@ -247,11 +249,11 @@ sops_age_key_secret: MAINFRAME_AGE_PRIVATE_KEY
 
 `ssh_private_key_secret`/`sops_age_key_secret` are GitHub Secret *names*, never the credential values themselves - the `_secret` suffix says so explicitly, since a flat field like `sops_age_key` could otherwise read as the key material itself. `sops_age_key_secret` names the GitHub Secret holding this target's *private* age key - the one used to decrypt its vaults, matching the public key in `keys/<target>.pub` used to encrypt them. Tailscale credentials live outside the target manifest entirely (`vars.TAILSCALE_OAUTH_CLIENT_ID`/`secrets.TAILSCALE_OAUTH_SECRET`, referenced directly by the workflows below) since the tailnet is shared infrastructure, not something that varies per target.
 
-`app_refs` and `hosts` are YAML arrays; `apps` is a mapping from app name to that app's own `env_refs` array. Each host is either an SSH `user@host` string or an object whose `address` holds that string; the object form also takes `os` and `reboot_at`, which opt the host into [`upgrade`](#upgrade). `deploy` and `renovate` only ever use the address. `app_refs` must list at least one app bundle — flightdeck's own `apps/` catalog is just another entry, not implicit. `env_refs` is optional — omit it (or leave it `[]`) for an app that genuinely needs zero vault-sourced values (e.g. `beszel` above); it still gets a `.env` with `APP_NAME`/`DATA_DIR`, just no vault is fetched or decrypted for it. Don't create a vault manifest with an empty `env:` just to satisfy this field - there's nothing to encrypt, so there's nothing to gain from one. When `env_refs` is given, it must be non-empty; [`deploy.py`](.github/actions/deploy/deploy.py) decrypts and concatenates all of an app's sources into that app's own `.env` on the runner, failing loud on any key collision — but only within that one app's own sources. Two different apps' vaults sharing a key (e.g. both declaring `DOMAIN`) is expected, since each app gets a separate `.env`.
+`app_refs` and `hosts` are YAML arrays; `apps` is a mapping from app name to that app's own `env_refs` array. Each host is either an SSH `user@host` string or an object whose `address` holds that string; the object form also takes `os` and `reboot_at`, which opt the host into [`upgrade`](#upgrade), and `via`, an SSH jump host for a device the runner cannot reach directly. `deploy` and `renovate` honour `via` and otherwise only use the address. A target that exists only to be upgraded (routers, say) omits `app_refs`, `apps` and `sops_age_key_secret`, and `deploy`/`renovate` skip it. `app_refs` must list at least one app bundle — flightdeck's own `apps/` catalog is just another entry, not implicit. `env_refs` is optional — omit it (or leave it `[]`) for an app that genuinely needs zero vault-sourced values (e.g. `beszel` above); it still gets a `.env` with `APP_NAME`/`DATA_DIR`, just no vault is fetched or decrypted for it. Don't create a vault manifest with an empty `env:` just to satisfy this field - there's nothing to encrypt, so there's nothing to gain from one. When `env_refs` is given, it must be non-empty; [`deploy.py`](.github/actions/deploy/deploy.py) decrypts and concatenates all of an app's sources into that app's own `.env` on the runner, failing loud on any key collision — but only within that one app's own sources. Two different apps' vaults sharing a key (e.g. both declaring `DOMAIN`) is expected, since each app gets a separate `.env`.
 
 A vault manifest's `env:` value is either `${NAME}` (a reference — look up the GitHub Secret/Variable named `NAME`) or a bare literal (any other value, used as-is with no lookup at all — see `DISABLE_SIGNUP: true` above). Use a literal for a value that's fixed for this target but isn't a secret and doesn't need a GitHub Secret/Variable to exist just to hold it.
 
-[`load-vaults-matrix`](.github/actions/load-vaults-matrix) reads every file in `vaults/` into a matrix, checking only that `asset`/`keys`/`env` are present and non-empty — `encrypt-env` still re-parses and fully validates its own manifest from `manifest` (field-level shape: name patterns, source references, and so on; see "`encrypt-env`" below). Targets go through the more specific [`load-targets-matrix`](.github/actions/load-targets-matrix) instead, which validates the shape above (`hosts`, `app_refs`, `apps`, `ssh_private_key_secret`, `sops_age_key_secret` all required) the same way. Either way, a structurally broken manifest fails here, before it ever reaches a checkout+dependency-install on a different job entirely. The workflows calling the [`deploy`](#deploy)/[`renovate`](#renovate) actions then pull `matrix.ssh_private_key_secret`/`matrix.sops_age_key_secret` directly, to resolve actual secret values by name.
+[`load-vaults-matrix`](.github/actions/load-vaults-matrix) reads every file in `vaults/` into a matrix, checking only that `asset`/`keys`/`env` are present and non-empty — `encrypt-env` still re-parses and fully validates its own manifest from `manifest` (field-level shape: name patterns, source references, and so on; see "`encrypt-env`" below). Targets go through the more specific [`load-targets-matrix`](.github/actions/load-targets-matrix) instead, which validates the shape above (`hosts` and `ssh_private_key_secret` always required; `app_refs`, `apps` and `sops_age_key_secret` required together unless every host is upgrade-only) the same way. Either way, a structurally broken manifest fails here, before it ever reaches a checkout+dependency-install on a different job entirely. The workflows calling the [`deploy`](#deploy)/[`renovate`](#renovate) actions then pull `matrix.ssh_private_key_secret`/`matrix.sops_age_key_secret` directly, to resolve actual secret values by name.
 
 ---
 
@@ -446,7 +448,7 @@ jobs:
 
 ### `upgrade`
 
-Upgrades the operating system of each opted-in host of a target and, when a host needs a reboot afterwards, schedules it for that host's own `reboot_at` local time. Sibling to [`renovate`](#renovate), same checkout-free shape, but it never touches apps, releases, or vaults. See the [action's README](.github/actions/upgrade/README.md) for the full behaviour.
+Upgrades the operating system of each opted-in host of a target (Ubuntu or MikroTik RouterOS) and, when a host needs a reboot afterwards, schedules it for that host's own `reboot_at` local time. Sibling to [`renovate`](#renovate), same checkout-free shape, but it never touches apps, releases, or vaults. See the [action's README](.github/actions/upgrade/README.md) for the full behaviour.
 
 A host opts in by being an object with `os` and `reboot_at`; plain strings are skipped, so upgrading is opt-in:
 
@@ -457,6 +459,19 @@ hosts:
     reboot_at: "03:30"                            # host local time, quoted
   - deploy@app2.example.com                       # deploy and renovate only
 ```
+
+A separate target can hold devices that only get upgraded, reached through a jump host:
+
+```yaml
+hosts:
+  - address: admin@192.168.88.1
+    os: routeros
+    reboot_at: "04:00"
+    via: root@100.75.53.13                        # SSH jump host
+ssh_private_key_secret: ROUTERS_SSH_PRIVATE_KEY   # no app_refs, apps or sops_age_key_secret
+```
+
+On RouterOS the action downloads the newest version from the router's configured update channel and adds a one-shot `/system scheduler` entry that reboots at `reboot_at`, which installs it.
 
 Installing and rebooting are deliberately separate. GitHub does not guarantee when a scheduled workflow starts, so packages are installed whenever the run happens (`apt-get full-upgrade`, changed configuration files keep the installed version), and `shutdown -r <reboot_at>` on the host takes care of the reboot. The apt run is started as a transient systemd unit, so it survives the SSH connection dropping while Tailscale or OpenSSH is upgraded, and waits for the dpkg lock that `unattended-upgrades` may hold. Policy is rolling release: no backups, held packages or per-package exceptions.
 

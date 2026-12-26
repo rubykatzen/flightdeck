@@ -42,9 +42,22 @@ hosts:
   - deploy@app2.example.com
 ```
 
-A plain `user@host` string, or an object without `os`, is skipped. `deploy` and `renovate` accept both forms and only ever use `address`. Only `os: ubuntu` is supported so far. `reboot_at` is `HH:MM` local time on that host and must be quoted: YAML reads an unquoted `14:30` as the base-60 number 870.
+A plain `user@host` string, or an object without `os`, is skipped. `os` is `ubuntu` or `routeros`. `reboot_at` is `HH:MM` local time on that host and must be quoted: YAML reads an unquoted `14:30` as the base-60 number 870.
 
-The action needs to connect as `root`, since it runs apt, `systemd-run` and `shutdown`. It checks that `/etc/os-release` matches the manifest's `os` before changing anything.
+`via` is an optional SSH jump host (`user@host`) for a device the runner cannot reach directly, for example a router on a LAN behind a server that is on the tailnet. The same key is used for both hops. `deploy` and `renovate` accept both host forms too, honour `via`, and otherwise only use `address`.
+
+A target that only exists to be upgraded, such as a set of routers, may omit `app_refs`, `apps` and `sops_age_key_secret` altogether; every one of its hosts must then set `os`. `deploy` and `renovate` skip such a target without connecting to it. RouterOS hosts are only allowed in such a target.
+
+```yaml
+hosts:
+  - address: admin@192.168.88.1
+    os: routeros
+    reboot_at: "04:00"
+    via: root@100.75.53.13
+ssh_private_key_secret: ROUTERS_SSH_PRIVATE_KEY
+```
+
+On Ubuntu the action needs to connect as `root`, since it runs apt, `systemd-run` and `shutdown`. It checks that `/etc/os-release` matches the manifest's `os` before changing anything. On RouterOS it needs a user in the `full` group, with the key imported for that user, and checks that `/system resource get platform` reports `MikroTik`.
 
 ## Behaviour On Ubuntu
 
@@ -56,9 +69,18 @@ Installing and rebooting are deliberately separate. GitHub does not guarantee wh
 
 Policy is rolling release: no backups, held packages or per-package exceptions. Breakage is found by monitoring and fixed afterwards.
 
+## Behaviour On RouterOS
+
+1. Run `/system package update check-for-updates once` against the update channel already configured on the router; the action never changes the channel.
+2. If the latest version differs from the installed one, run `/system package update download` and wait until the status reports the download is complete. Nothing is installed yet.
+3. Schedule the reboot that installs it: a one-shot `/system scheduler` entry named `flightdeck-upgrade` that runs `/system reboot` at the next `reboot_at` on the router's own clock. Any earlier `flightdeck-upgrade` entry is replaced, and removed when the router is already up to date.
+4. Report the version change and the reboot time. A version downloaded by an earlier run but not yet installed is scheduled and reported again.
+
+The RouterBOARD firmware (`/system routerboard`) is not touched; upgrading it needs a second reboot after the new RouterOS version is running. The router reports a failed check or download as a status starting with `ERROR`, which fails that host.
+
 ## Surviving A Dropped Connection
 
-An upgrade can restart Tailscale, which carries the SSH connection, or OpenSSH itself. The apt run is therefore started as a transient systemd unit (`systemd-run`), outside the SSH session, writing its output and exit status to `/var/lib/flightdeck-upgrade/`. The action then polls for that status over a fresh connection every 15 seconds, reconnecting as needed, for up to 90 minutes. Both apt commands wait up to 30 minutes for the dpkg lock, which `unattended-upgrades` may hold, instead of failing on it.
+This applies to Ubuntu. An upgrade can restart Tailscale, which carries the SSH connection, or OpenSSH itself. The apt run is therefore started as a transient systemd unit (`systemd-run`), outside the SSH session, writing its output and exit status to `/var/lib/flightdeck-upgrade/`. The action then polls for that status over a fresh connection every 15 seconds, reconnecting as needed, for up to 90 minutes. Both apt commands wait up to 30 minutes for the dpkg lock, which `unattended-upgrades` may hold, instead of failing on it.
 
 The files of a successful run are removed afterwards. After a failed run the log stays at `/var/lib/flightdeck-upgrade/flightdeck-upgrade-<timestamp>.log`, and its last lines are printed in the job log.
 

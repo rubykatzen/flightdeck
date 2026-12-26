@@ -23,6 +23,7 @@ jobs:
           # tailscale-oauth-secret: ${{ secrets.TAILSCALE_OAUTH_SECRET }}    # required only if tailscale-oauth-client-id is set
           # tailscale-tags: tag:ci                                          # default: tag:ci
       - name: Notify Telegram
+        if: steps.deploy.outputs.deployed == 'true'
         uses: rubykatzen/baseline/.github/actions/send-telegram-message@v0.19.1
         with:
           message: ${{ steps.deploy.outputs.telegram-message }}
@@ -37,4 +38,4 @@ Unlike a `workflow_call` reusable workflow, this action doesn't check out anythi
 
 `github-token` does double duty: on the runner it resolves/downloads release refs, and it's also forwarded over the same SSH connection used to push the release, to `docker login ghcr.io` on each host before `docker compose pull` - enough to pull a private image published from a different repository under the same org/user, as long as that package's own "Manage Actions access" setting grants read to this workflow's repository. That login is scoped to a throwaway `DOCKER_CONFIG` directory, removed once the pulls finish, rather than the host's default `~/.docker/config.json` - see the main README's "Automated Deploy" section.
 
-The action prepares a successful deploy message as its `telegram-message` output, but never sends it or receives Telegram credentials. Delivery remains the caller's job, as a plain following step. Unlike `renovate`, there's no "did anything change" output to gate it on: reaching that step at all already means the `deploy` step above it succeeded, so it just runs unconditionally.
+The action prepares a successful deploy message as its `telegram-message` output, but never sends it or receives Telegram credentials. Delivery remains the caller's job, as a plain following step. Unlike `renovate`, there's no "did anything change" output to gate it on: reaching that step at all already means the `deploy` step above it succeeded. The one exception is a target without `apps`/`app_refs`, which exists only for [`upgrade`](../upgrade): `deploy.py` skips it without connecting to any host and sets `deployed` to `'false'`, so the notification step checks `deployed` rather than running unconditionally.
