@@ -78,6 +78,8 @@ apt-get -o DPkg::Lock::Timeout=1800 \\
 INSTALLED_PACKAGES = "dpkg-query -W -f='${db:Status-Abbrev}\\t${binary:Package}\\t${Version}\\n'"
 
 ROUTEROS_SCHEDULER = "flightdeck-upgrade"
+ROUTEROS_REBOOT = "/system reboot"
+ROUTEROS_FIRMWARE_REBOOT = "/system routerboard upgrade; :delay 10s; /system reboot"
 ROUTEROS_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
 SCHEDULED_REBOOT = (
@@ -262,10 +264,22 @@ def remove_routeros_scheduler(connection):
     connection.run(f'/system scheduler remove [find name="{ROUTEROS_SCHEDULER}"]', hide=True)
 
 
-def schedule_routeros_reboot(connection, reboot_at):
+def routerboard_firmware(connection):
+    """The (current, upgrade) RouterBOOT firmware versions, or None on a
+    device without RouterBOARD firmware, such as a CHR virtual machine."""
+    result = connection.run(":put [/system routerboard get routerboard]", hide=True, warn=True)
+    if result.stdout.strip() != "true":
+        return None
+    return (
+        routeros_get(connection, "/system routerboard get current-firmware"),
+        routeros_get(connection, "/system routerboard get upgrade-firmware"),
+    )
+
+
+def schedule_routeros_reboot(connection, reboot_at, on_event=ROUTEROS_REBOOT):
     """Replace any earlier flightdeck reboot with a one-shot scheduler entry
-    at the next `reboot_at` on the router's own clock. Returns the
-    scheduled local time as text."""
+    at the next `reboot_at` on the router's own clock that runs `on_event`.
+    Returns the scheduled local time as text."""
     now, iso = parse_routeros_clock(
         routeros_get(connection, "/system clock get date"),
         routeros_get(connection, "/system clock get time"),
@@ -275,7 +289,7 @@ def schedule_routeros_reboot(connection, reboot_at):
     remove_routeros_scheduler(connection)
     connection.run(
         f"/system scheduler add name={ROUTEROS_SCHEDULER} start-date={format_routeros_date(when.date(), iso)} "
-        f'start-time={reboot_at}:00 interval=0 on-event="/system reboot" comment="flightdeck upgrade"',
+        f'start-time={reboot_at}:00 interval=0 on-event="{on_event}" comment="flightdeck upgrade"',
         hide=True,
     )
     return f"{when.date().isoformat()} {reboot_at} {time_zone}"
@@ -283,9 +297,13 @@ def schedule_routeros_reboot(connection, reboot_at):
 
 def upgrade_routeros(host):
     """Download the newest RouterOS version from the router's configured
-    update channel and schedule the reboot that installs it. A version
-    downloaded by an earlier run but not yet installed is scheduled and
-    reported again."""
+    update channel and schedule the reboot that installs it. Once RouterOS
+    is current, a RouterBOOT firmware that lags behind it is written by the
+    same kind of scheduled entry right before its reboot, so every router
+    reboots at most once per night, always at `reboot_at`. Running the
+    firmware upgrade from the scheduler also avoids the confirmation
+    prompt it shows in an interactive session. Anything scheduled but not
+    yet applied is scheduled and reported again on the next run."""
     address = host_address(host)
     connection = connect(host)
     check_routeros(connection, address)
@@ -294,6 +312,14 @@ def upgrade_routeros(host):
     installed = routeros_get(connection, "/system package update get installed-version")
     latest = routeros_get(connection, "/system package update get latest-version")
     if not latest or latest == installed:
+        firmware = routerboard_firmware(connection)
+        if firmware and firmware[0] != firmware[1]:
+            reboot_at = schedule_routeros_reboot(connection, host["reboot_at"], ROUTEROS_FIRMWARE_REBOOT)
+            return {
+                "host": address,
+                "packages": [{"name": "routerboot", "before": firmware[0], "after": firmware[1]}],
+                "reboot_at": reboot_at,
+            }
         remove_routeros_scheduler(connection)
         return {"host": address, "packages": [], "reboot_at": None}
 

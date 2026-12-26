@@ -208,7 +208,16 @@ class FakeRouter:
     """Stand-in for a RouterOS SSH session. `statuses` is consumed one
     value per status poll; the rest answers `:put [...]` reads."""
 
-    def __init__(self, installed="7.16.1", latest="7.16.2", statuses=None, date="2026-12-26", time="21:30:00"):
+    def __init__(
+        self,
+        installed="7.16.1",
+        latest="7.16.2",
+        statuses=None,
+        date="2026-12-26",
+        time="21:30:00",
+        routerboard="true",
+        firmware=("7.16.1", "7.16.1"),
+    ):
         self.client = SimpleNamespace(set_missing_host_key_policy=lambda policy: None)
         self.commands = []
         self.statuses = list(statuses or ["finding out latest version...", "New version is available"])
@@ -219,6 +228,9 @@ class FakeRouter:
             "/system clock get date": date,
             "/system clock get time": time,
             "/system clock get time-zone-name": "Europe/Berlin",
+            "/system routerboard get routerboard": routerboard,
+            "/system routerboard get current-firmware": firmware[0],
+            "/system routerboard get upgrade-firmware": firmware[1],
         }
 
     def run(self, command, hide=False, in_stream=None, warn=False):
@@ -309,6 +321,46 @@ class UpgradeRouterOSTest(unittest.TestCase):
         self.assertNotIn("/system package update download", router.commands)
         self.assertFalse(any(command.startswith("/system scheduler add") for command in router.commands))
         self.assertIn('/system scheduler remove [find name="flightdeck-upgrade"]', router.commands)
+
+    def test_schedules_a_firmware_upgrade_once_routeros_is_current(self):
+        router = FakeRouter(latest="7.16.1", statuses=["System is already up to date"], firmware=("7.15.3", "7.16.1"))
+        with patch.object(upgrade, "connect", return_value=router):
+            result = upgrade.upgrade_host(ROUTER, UNIT)
+
+        self.assertEqual(
+            result,
+            {
+                "host": "admin@192.168.88.1",
+                "packages": [{"name": "routerboot", "before": "7.15.3", "after": "7.16.1"}],
+                "reboot_at": "2026-12-27 04:00 Europe/Berlin",
+            },
+        )
+        self.assertNotIn("/system package update download", router.commands)
+        self.assertIn(
+            "/system scheduler add name=flightdeck-upgrade start-date=2026-12-27 start-time=04:00:00 interval=0 "
+            'on-event="/system routerboard upgrade; :delay 10s; /system reboot" comment="flightdeck upgrade"',
+            router.commands,
+        )
+        self.assertNotIn("/system routerboard upgrade", router.commands)
+
+    def test_leaves_the_firmware_for_after_a_pending_routeros_upgrade(self):
+        router = FakeRouter(
+            statuses=["New version is available", "Downloaded, please reboot router to upgrade it"],
+            firmware=("7.15.3", "7.16.1"),
+        )
+        with patch.object(upgrade, "connect", return_value=router), patch.object(upgrade.time, "sleep"):
+            result = upgrade.upgrade_host(ROUTER, UNIT)
+
+        self.assertEqual([package["name"] for package in result["packages"]], ["routeros"])
+        self.assertTrue(any('on-event="/system reboot"' in command for command in router.commands))
+
+    def test_skips_firmware_on_a_device_without_routerboard(self):
+        router = FakeRouter(latest="7.16.1", statuses=["System is already up to date"], routerboard="false")
+        with patch.object(upgrade, "connect", return_value=router):
+            result = upgrade.upgrade_host(ROUTER, UNIT)
+
+        self.assertEqual(result["packages"], [])
+        self.assertFalse(any(command.startswith("/system scheduler add") for command in router.commands))
 
     def test_fails_on_an_error_status(self):
         router = FakeRouter(statuses=["ERROR: could not resolve dns name"])

@@ -471,7 +471,7 @@ hosts:
 ssh_private_key_secret: ROUTERS_SSH_PRIVATE_KEY   # no app_refs, apps or sops_age_key_secret
 ```
 
-On RouterOS the action downloads the newest version from the router's configured update channel and adds a one-shot `/system scheduler` entry that reboots at `reboot_at`, which installs it.
+On RouterOS the action downloads the newest version from the router's configured update channel and adds a one-shot `/system scheduler` entry that reboots at `reboot_at`, which installs it. Once RouterOS is current, a lagging RouterBOOT firmware is written by the next night's scheduled entry right before its reboot, so a new version takes two nights and a router reboots at most once a night.
 
 Installing and rebooting are deliberately separate. GitHub does not guarantee when a scheduled workflow starts, so packages are installed whenever the run happens (`apt-get full-upgrade`, changed configuration files keep the installed version), and `shutdown -r <reboot_at>` on the host takes care of the reboot. The apt run is started as a transient systemd unit, so it survives the SSH connection dropping while Tailscale or OpenSSH is upgraded, and waits for the dpkg lock that `unattended-upgrades` may hold. Policy is rolling release: no backups, held packages or per-package exceptions.
 

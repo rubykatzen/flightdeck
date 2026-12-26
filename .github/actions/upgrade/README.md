@@ -74,9 +74,10 @@ Policy is rolling release: no backups, held packages or per-package exceptions. 
 1. Run `/system package update check-for-updates once` against the update channel already configured on the router; the action never changes the channel.
 2. If the latest version differs from the installed one, run `/system package update download` and wait until the status reports the download is complete. Nothing is installed yet.
 3. Schedule the reboot that installs it: a one-shot `/system scheduler` entry named `flightdeck-upgrade` that runs `/system reboot` at the next `reboot_at` on the router's own clock. Any earlier `flightdeck-upgrade` entry is replaced, and removed when the router is already up to date.
-4. Report the version change and the reboot time. A version downloaded by an earlier run but not yet installed is scheduled and reported again.
+4. Once RouterOS is current, compare the RouterBOOT firmware (`/system routerboard`, the bootloader on the board itself). New firmware ships inside the RouterOS package but is only written by `/system routerboard upgrade` and applied by a further reboot. When `current-firmware` lags behind `upgrade-firmware`, the scheduler entry for the next `reboot_at` runs `/system routerboard upgrade; :delay 10s; /system reboot` instead, so the firmware is written right before the reboot. A device without RouterBOARD firmware, such as a CHR virtual machine, skips this step.
+5. Report the version change (`routeros`, or `routerboot` for the firmware) and the reboot time. Anything downloaded or scheduled by an earlier run but not yet applied is scheduled and reported again.
 
-The RouterBOARD firmware (`/system routerboard`) is not touched; upgrading it needs a second reboot after the new RouterOS version is running. The router reports a failed check or download as a status starting with `ERROR`, which fails that host.
+A new RouterOS version therefore takes two nights: RouterOS is installed by the first reboot and the firmware by the second, each at `reboot_at`, so a router never reboots more than once a night or outside its window. The firmware upgrade runs from the scheduler rather than the SSH session because interactively it asks for confirmation; `auto-upgrade` in `/system routerboard settings` is left as configured. The router reports a failed check or download as a status starting with `ERROR`, which fails that host.
 
 ## Surviving A Dropped Connection
 
