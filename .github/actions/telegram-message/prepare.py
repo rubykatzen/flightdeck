@@ -65,6 +65,45 @@ def validate_items(items):
     return validated
 
 
+def optional_text(value, name):
+    if value is not None and (not isinstance(value, str) or not value):
+        raise ValueError(f"{name} must be a non-empty string or null")
+    return value
+
+
+def validate_upgrade_items(items):
+    if not isinstance(items, list):
+        raise ValueError("items must be a JSON array")
+
+    validated = []
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ValueError(f"items[{index}] must be an object")
+        packages = item.get("packages", [])
+        if not isinstance(packages, list):
+            raise ValueError(f"items[{index}].packages must be an array")
+        validated_packages = []
+        for package_index, package in enumerate(packages):
+            name = f"items[{index}].packages[{package_index}]"
+            if not isinstance(package, dict):
+                raise ValueError(f"{name} must be an object")
+            before = optional_text(package.get("before"), f"{name}.before")
+            after = optional_text(package.get("after"), f"{name}.after")
+            if before is None and after is None:
+                raise ValueError(f"{name} must set before, after, or both")
+            validated_packages.append(
+                {"name": require_text(package.get("name"), f"{name}.name"), "before": before, "after": after}
+            )
+        validated.append(
+            {
+                "host": require_text(item.get("host"), f"items[{index}].host"),
+                "packages": validated_packages,
+                "reboot_at": optional_text(item.get("reboot_at"), f"items[{index}].reboot_at"),
+            }
+        )
+    return validated
+
+
 def validate_image(image, name):
     image_id = require_text(image.get("id"), f"{name}.id")
     version = image.get("version")
@@ -102,26 +141,46 @@ def format_app(item, change=None):
     return f"• {app} • {service}: {escape_markdown(previous)} → {escape_markdown(current)}"
 
 
+def format_package(package):
+    name = escape_markdown(package["name"])
+    before = package["before"]
+    after = package["after"]
+    if before is None:
+        return f"• {name}: installed {escape_markdown(after)}"
+    if after is None:
+        return f"• {name}: removed {escape_markdown(before)}"
+    return f"• {name}: {escape_markdown(before)} → {escape_markdown(after)}"
+
+
 def flatten_items(items):
     entries = []
     for item in items:
         changes = item["changes"]
-        entries.extend((item, change) for change in changes)
+        entries.extend((item["host"], format_app(item, change)) for change in changes)
         if not changes:
-            entries.append((item, None))
+            entries.append((item["host"], format_app(item)))
+    return entries
+
+
+def flatten_upgrade_items(items):
+    """The reboot line comes first for each host, so it survives
+    truncation of a long package list."""
+    entries = []
+    for item in items:
+        if item["reboot_at"]:
+            entries.append((item["host"], f"• reboot at {escape_markdown(item['reboot_at'])}"))
+        entries.extend((item["host"], format_package(package)) for package in item["packages"])
     return entries
 
 
 def format_entries(entries):
     groups = OrderedDict()
-    for item, change in entries:
-        groups.setdefault(item["host"], []).append((item, change))
+    for host, line in entries:
+        groups.setdefault(host, []).append(line)
 
     sections = []
-    for host, host_entries in groups.items():
-        lines = [f"*{escape_markdown(host)}*"]
-        lines.extend(format_app(item, change) for item, change in host_entries)
-        sections.append("\n".join(lines))
+    for host, lines in groups.items():
+        sections.append("\n".join([f"*{escape_markdown(host)}*", *lines]))
     return "\n\n".join(sections)
 
 
@@ -130,23 +189,28 @@ def format_message(repository, operation, target, run_url, items=None):
     operation = require_text(operation, "operation")
     target = require_text(target, "target")
     run_url = require_text(run_url, "run-url")
-    items = validate_items([] if items is None else items)
+    items = [] if items is None else items
+    if operation == "upgrade":
+        entries = flatten_upgrade_items(validate_upgrade_items(items))
+        noun = "lines"
+    else:
+        entries = flatten_items(validate_items(items))
+        noun = "services"
     header = (
         f"*{escape_markdown(repository)}* • "
         f"[{escape_markdown(operation)}]({escape_link_url(run_url)}) completed • "
         f"*{escape_markdown(target)}*"
     )
-    if not items:
+    if not entries:
         return header
 
-    entries = flatten_items(items)
     message = f"{header}\n{format_entries(entries)}"
     if len(message) <= TELEGRAM_MESSAGE_LIMIT:
         return message
 
     for visible_count in range(len(entries) - 1, -1, -1):
         remaining = len(entries) - visible_count
-        suffix = escape_markdown(f"…and {remaining} more services")
+        suffix = escape_markdown(f"…and {remaining} more {noun}")
         body = format_entries(entries[:visible_count])
         candidate = f"{header}\n{body}\n\n{suffix}" if body else f"{header}\n{suffix}"
         if len(candidate) <= TELEGRAM_MESSAGE_LIMIT:

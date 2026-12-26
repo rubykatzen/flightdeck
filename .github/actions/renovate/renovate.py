@@ -46,6 +46,13 @@ import yaml
 from fabric import Connection
 
 
+def host_address(host):
+    """A target's `hosts` entry is either a plain `user@host` string or an
+    object whose `address` holds that string (the object form adds
+    `upgrade`-only fields such as `os` and `reboot_at`)."""
+    return host["address"] if isinstance(host, dict) else host
+
+
 def expand_home(path, home):
     return home + path[1:] if path.startswith("~") else path
 
@@ -172,7 +179,7 @@ def main():
 
     base_path = target.get("path", "~/flightdeck")
     updated = []
-    for host in target["hosts"]:
+    for host in map(host_address, target["hosts"]):
         for app in matching_apps:
             print(f"Renovating {app} on {host}")
             changes = renovate_host(host, base_path, app)

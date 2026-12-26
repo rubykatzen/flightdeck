@@ -20,6 +20,8 @@ A target server needs only:
 - **Docker Compose** >= 2.0
 - SSH access for the deploy key configured in that target's `ssh_private_key_secret`
 
+A host opted into [`upgrade`](#upgrade) must also run Ubuntu with systemd, and the key must connect as `root`.
+
 ## Automated Deploy
 
 Deployment goes through the [`deploy`](.github/actions/deploy) composite action (documented in the GitHub Actions section below) wrapping [`deploy.py`](.github/actions/deploy/deploy.py) behind one input — `target-manifest`, a path to that target's own manifest file, which the action reads itself rather than receiving `hosts`/`app_refs`/`apps` already flattened. It runs as a step inside a job the caller already checked its own repository out for, so the action needs no checkout logic of its own.
@@ -190,7 +192,7 @@ Useful as a source of ready-made Docker Compose definitions when adding a new ap
 
 ## GitHub Actions
 
-This repository provides seven composite actions under `.github/actions/` (`build-bundle`, `build-apps-bundle`, `encrypt-env`, `load-vaults-matrix`, `load-targets-matrix`, `deploy`, and `renovate`). A reusable workflow only pays for itself when the reused thing genuinely needs its own multiple jobs or job-level config (`permissions`, `concurrency`, etc.); `deploy`/`renovate` are each a single job's worth of steps, and a composite action gets that for free without a `workflow_call` boundary's checkout/secrets ceremony (see [`deploy`](#deploy) below for what that ceremony would otherwise cost).
+This repository provides eight composite actions under `.github/actions/` (`build-bundle`, `build-apps-bundle`, `encrypt-env`, `load-vaults-matrix`, `load-targets-matrix`, `deploy`, `renovate`, and `upgrade`). A reusable workflow only pays for itself when the reused thing genuinely needs its own multiple jobs or job-level config (`permissions`, `concurrency`, etc.); `deploy`/`renovate`/`upgrade` are each a single job's worth of steps, and a composite action gets that for free without a `workflow_call` boundary's checkout/secrets ceremony (see [`deploy`](#deploy) below for what that ceremony would otherwise cost).
 
 The one exception is `deploy.yml` itself: it also declares `workflow_call`, purely so `release.yml` can call it directly instead of duplicating its `load-targets`+`deploy` job pair — see "`deploy.yml`" below.
 
@@ -245,7 +247,7 @@ sops_age_key_secret: MAINFRAME_AGE_PRIVATE_KEY
 
 `ssh_private_key_secret`/`sops_age_key_secret` are GitHub Secret *names*, never the credential values themselves - the `_secret` suffix says so explicitly, since a flat field like `sops_age_key` could otherwise read as the key material itself. `sops_age_key_secret` names the GitHub Secret holding this target's *private* age key - the one used to decrypt its vaults, matching the public key in `keys/<target>.pub` used to encrypt them. Tailscale credentials live outside the target manifest entirely (`vars.TAILSCALE_OAUTH_CLIENT_ID`/`secrets.TAILSCALE_OAUTH_SECRET`, referenced directly by the workflows below) since the tailnet is shared infrastructure, not something that varies per target.
 
-`app_refs` and `hosts` are YAML arrays; `apps` is a mapping from app name to that app's own `env_refs` array. Each host uses the SSH `user@host` format. `app_refs` must list at least one app bundle — flightdeck's own `apps/` catalog is just another entry, not implicit. `env_refs` is optional — omit it (or leave it `[]`) for an app that genuinely needs zero vault-sourced values (e.g. `beszel` above); it still gets a `.env` with `APP_NAME`/`DATA_DIR`, just no vault is fetched or decrypted for it. Don't create a vault manifest with an empty `env:` just to satisfy this field - there's nothing to encrypt, so there's nothing to gain from one. When `env_refs` is given, it must be non-empty; [`deploy.py`](.github/actions/deploy/deploy.py) decrypts and concatenates all of an app's sources into that app's own `.env` on the runner, failing loud on any key collision — but only within that one app's own sources. Two different apps' vaults sharing a key (e.g. both declaring `DOMAIN`) is expected, since each app gets a separate `.env`.
+`app_refs` and `hosts` are YAML arrays; `apps` is a mapping from app name to that app's own `env_refs` array. Each host is either an SSH `user@host` string or an object whose `address` holds that string; the object form also takes `os` and `reboot_at`, which opt the host into [`upgrade`](#upgrade). `deploy` and `renovate` only ever use the address. `app_refs` must list at least one app bundle — flightdeck's own `apps/` catalog is just another entry, not implicit. `env_refs` is optional — omit it (or leave it `[]`) for an app that genuinely needs zero vault-sourced values (e.g. `beszel` above); it still gets a `.env` with `APP_NAME`/`DATA_DIR`, just no vault is fetched or decrypted for it. Don't create a vault manifest with an empty `env:` just to satisfy this field - there's nothing to encrypt, so there's nothing to gain from one. When `env_refs` is given, it must be non-empty; [`deploy.py`](.github/actions/deploy/deploy.py) decrypts and concatenates all of an app's sources into that app's own `.env` on the runner, failing loud on any key collision — but only within that one app's own sources. Two different apps' vaults sharing a key (e.g. both declaring `DOMAIN`) is expected, since each app gets a separate `.env`.
 
 A vault manifest's `env:` value is either `${NAME}` (a reference — look up the GitHub Secret/Variable named `NAME`) or a bare literal (any other value, used as-is with no lookup at all — see `DISABLE_SIGNUP: true` above). Use a literal for a value that's fixed for this target but isn't a secret and doesn't need a GitHub Secret/Variable to exist just to hold it.
 
@@ -439,6 +441,56 @@ jobs:
 `renovate.yml` also runs on a nightly `schedule` (`0 3 * * *`), with `apps` defaulting to `[]` — a cron trigger can't supply `workflow_dispatch` inputs at all, so the empty-array-means-everything behavior above exists specifically to give the scheduled run something to pass.
 
 **Known gap:** if none of the requested `apps` match any target at all (a typo, say), every matrix job just does nothing and the whole run still reports success — there's no cheap way to fail loudly on "zero matches across the board" without a job that waits on the whole matrix and inspects its results.
+
+---
+
+### `upgrade`
+
+Upgrades the operating system of each opted-in host of a target and, when a host needs a reboot afterwards, schedules it for that host's own `reboot_at` local time. Sibling to [`renovate`](#renovate), same checkout-free shape, but it never touches apps, releases, or vaults. See the [action's README](.github/actions/upgrade/README.md) for the full behaviour.
+
+A host opts in by being an object with `os` and `reboot_at`; plain strings are skipped, so upgrading is opt-in:
+
+```yaml
+hosts:
+  - address: root@app1.example.com
+    os: ubuntu
+    reboot_at: "03:30"                            # host local time, quoted
+  - deploy@app2.example.com                       # deploy and renovate only
+```
+
+Installing and rebooting are deliberately separate. GitHub does not guarantee when a scheduled workflow starts, so packages are installed whenever the run happens (`apt-get full-upgrade`, changed configuration files keep the installed version), and `shutdown -r <reboot_at>` on the host takes care of the reboot. The apt run is started as a transient systemd unit, so it survives the SSH connection dropping while Tailscale or OpenSSH is upgraded, and waits for the dpkg lock that `unattended-upgrades` may hold. Policy is rolling release: no backups, held packages or per-package exceptions.
+
+```yaml
+jobs:
+  upgrade:
+    needs: load-targets
+    if: needs.load-targets.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.load-targets.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: rubykatzen/flightdeck/.github/actions/upgrade@main
+        id: upgrade
+        with:
+          target-manifest: ${{ matrix.manifest }}
+          ssh-private-key: ${{ secrets[matrix.ssh_private_key_secret] }}
+          # tailscale-oauth-client-id: ${{ vars.TAILSCALE_OAUTH_CLIENT_ID }}
+          # tailscale-oauth-secret: ${{ secrets.TAILSCALE_OAUTH_SECRET }}
+      - name: Notify Telegram
+        if: ${{ !cancelled() && steps.upgrade.outputs.updated == 'true' }}
+        uses: rubykatzen/baseline/.github/actions/send-telegram-message@v0.19.1
+        with:
+          message: ${{ steps.upgrade.outputs.telegram-message }}
+          telegram-bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          telegram-chat-id: ${{ vars.TELEGRAM_CHAT_ID }}
+          parse-mode: MarkdownV2
+```
+
+The action prepares `telegram-message` only when a host changed packages or has a reboot scheduled; a pending reboot from an earlier run is reported again until it happens. It fails the run when a host is unreachable or its upgrade fails, after attempting every other host, and still writes outputs for the hosts that succeeded, which is why the notification step checks `!cancelled()` rather than relying on the default `success()`.
+
+`upgrade.yml` runs this daily at `0 1 * * *` UTC and on `workflow_dispatch`.
 
 ## License
 

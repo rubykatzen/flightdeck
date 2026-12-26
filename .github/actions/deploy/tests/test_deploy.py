@@ -88,6 +88,15 @@ class ValidateConfigTest(unittest.TestCase):
             deploy.validate_config({**self.VALID, "sops_age_key": ""})
 
 
+class HostAddressTest(unittest.TestCase):
+    def test_returns_a_plain_string_host_as_is(self):
+        self.assertEqual(deploy.host_address("deploy@host"), "deploy@host")
+
+    def test_returns_the_address_of_a_host_object(self):
+        host = {"address": "root@host", "os": "ubuntu", "reboot_at": "03:30"}
+        self.assertEqual(deploy.host_address(host), "root@host")
+
+
 class ExpandHomeTest(unittest.TestCase):
     def test_expands_tilde_prefix(self):
         self.assertEqual(deploy.expand_home("~/flightdeck", "/home/deploy"), "/home/deploy/flightdeck")

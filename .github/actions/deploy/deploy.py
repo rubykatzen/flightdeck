@@ -131,6 +131,13 @@ def archive_release(release_dir, work_dir):
     return archive_path
 
 
+def host_address(host):
+    """A target's `hosts` entry is either a plain `user@host` string or an
+    object whose `address` holds that string (the object form adds
+    `upgrade`-only fields such as `os` and `reboot_at`)."""
+    return host["address"] if isinstance(host, dict) else host
+
+
 def expand_home(path, home):
     return home + path[1:] if path.startswith("~") else path
 
@@ -280,8 +287,9 @@ def main():
         apps = list(config["apps"])
 
         for host in config["hosts"]:
-            print(f"Deploying to {host}")
-            deploy_to_host(host, archive_path, apps, networks, config, release_name)
+            address = host_address(host)
+            print(f"Deploying to {address}")
+            deploy_to_host(address, archive_path, apps, networks, config, release_name)
     write_github_output("target_name", manifest_path.stem)
 
 

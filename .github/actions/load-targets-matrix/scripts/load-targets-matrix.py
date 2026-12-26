@@ -9,6 +9,9 @@ from pathlib import Path
 import yaml
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+REBOOT_AT_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+HOST_FIELDS = ("address", "os", "reboot_at")
+SUPPORTED_OS = ("ubuntu",)
 
 
 class ManifestError(Exception):
@@ -45,9 +48,35 @@ def load_manifest(path):
     return value
 
 
+def validate_host(name, index, host):
+    label = f"target {name!r} hosts[{index}]"
+    if isinstance(host, str):
+        if not host:
+            raise ManifestError(f"{label} must be a non-empty string")
+        return
+    if not isinstance(host, dict):
+        raise ManifestError(f"{label} must be a user@host string or an object")
+    unknown = sorted(set(host) - set(HOST_FIELDS))
+    if unknown:
+        raise ManifestError(f"{label} has unknown fields: {', '.join(unknown)}")
+    if not isinstance(host.get("address"), str) or not host["address"]:
+        raise ManifestError(f"{label} must set address to a non-empty string")
+    if "os" not in host:
+        if "reboot_at" in host:
+            raise ManifestError(f"{label} sets reboot_at without os")
+        return
+    if host["os"] not in SUPPORTED_OS:
+        raise ManifestError(f"{label} os must be one of: {', '.join(SUPPORTED_OS)}")
+    reboot_at = host.get("reboot_at")
+    if not isinstance(reboot_at, str) or not REBOOT_AT_RE.fullmatch(reboot_at):
+        raise ManifestError(f'{label} must set reboot_at to a quoted "HH:MM" string')
+
+
 def validate_target(name, manifest):
     if not isinstance(manifest.get("hosts"), list) or not manifest["hosts"]:
         raise ManifestError(f"target {name!r} must set hosts to a non-empty list")
+    for index, host in enumerate(manifest["hosts"]):
+        validate_host(name, index, host)
     if not isinstance(manifest.get("app_refs"), list) or not manifest["app_refs"]:
         raise ManifestError(f"target {name!r} must set app_refs to a non-empty list")
     if not isinstance(manifest.get("apps"), dict) or not manifest["apps"]:
