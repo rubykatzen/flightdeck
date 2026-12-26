@@ -30,12 +30,14 @@ one they never touched takes the maintainer's new version
 (`--force-confdef`).
 
 Reads a JSON config from stdin: {"target_manifest": "targets/heimdall.yml"}.
-Writes `updated`/`updated_items`/`target_name` to $GITHUB_OUTPUT.
+Writes `updated`/`updated_items`/`failed_hosts`/`target_name` to
+$GITHUB_OUTPUT.
 `updated_items` lists, per host, the packages that changed and the
 scheduled reboot time, if any. A reboot that is still pending from an
 earlier run is scheduled and reported again, so it is never forgotten.
-Every opted-in host is attempted; the script exits non-zero afterwards if
-any of them failed, so the caller can report it.
+Every opted-in host is attempted, whatever goes wrong on one of them; the
+script lists the failed ones in `failed_hosts` and exits non-zero
+afterwards, so the caller can report them.
 """
 import io
 import json
@@ -78,8 +80,13 @@ apt-get -o DPkg::Lock::Timeout=1800 \\
 INSTALLED_PACKAGES = "dpkg-query -W -f='${db:Status-Abbrev}\\t${binary:Package}\\t${Version}\\n'"
 
 ROUTEROS_SCHEDULER = "flightdeck-upgrade"
-ROUTEROS_REBOOT = "/system reboot"
-ROUTEROS_FIRMWARE_REBOOT = "/system routerboard upgrade; :delay 10s; /system reboot"
+# The entry removes itself before it reboots: a router may boot with its
+# clock behind (many have no battery-backed clock), and a one-shot entry
+# still in place could then fire again. Verified on RouterOS 7.25.3 that
+# the script keeps running after its own entry is removed.
+ROUTEROS_SELF_REMOVE = f"/system scheduler remove [find name={ROUTEROS_SCHEDULER}]"
+ROUTEROS_REBOOT = f"{ROUTEROS_SELF_REMOVE}; /system reboot"
+ROUTEROS_FIRMWARE_REBOOT = f"{ROUTEROS_SELF_REMOVE}; /system routerboard upgrade; :delay 10s; /system reboot"
 ROUTEROS_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
 SCHEDULED_REBOOT = (
@@ -187,7 +194,15 @@ def schedule_reboot(connection, reboot_at):
     if needed != "yes":
         return None
     connection.run(f"shutdown -r {shlex.quote(reboot_at)} 'flightdeck upgrade'", hide=True)
-    return connection.run(SCHEDULED_REBOOT, hide=True).stdout.strip()
+    scheduled = connection.run(SCHEDULED_REBOOT, hide=True, warn=True).stdout.strip()
+    return scheduled or f"{reboot_at} host time"
+
+
+def cancel_reboot(connection):
+    """Cancel a reboot still pending from an earlier run, so it cannot fire
+    in the middle of this run's dpkg when the run starts late. It is
+    scheduled again once apt has finished, if the host still needs it."""
+    connection.run("shutdown -c", hide=True, warn=True)
 
 
 def upgrade_ubuntu(host, unit):
@@ -195,13 +210,22 @@ def upgrade_ubuntu(host, unit):
     connection = connect(host)
     check_host(connection, address, host["os"])
     before = installed_packages(connection)
+    cancel_reboot(connection)
     log, status = start_upgrade(connection, unit)
     connection.close()
 
     connection, exit_code = wait_for_status(host, status)
     if exit_code != 0:
         tail = connection.run(f"tail -n 40 {shlex.quote(log)}", hide=True, warn=True).stdout
-        raise UpgradeError(f"{address}: upgrade failed with exit code {exit_code}, log in {log}:\n{tail}")
+        message = f"{address}: upgrade failed with exit code {exit_code}, log in {log}:\n{tail}"
+        try:
+            reboot_at = schedule_reboot(connection, host["reboot_at"])
+        except (UnexpectedExit, *CONNECTION_ERRORS) as error:
+            message += f"\ncould not schedule the pending reboot again: {error}"
+        else:
+            if reboot_at:
+                message += f"\nthe pending reboot is scheduled again for {reboot_at}"
+        raise UpgradeError(message)
     after = installed_packages(connection)
     reboot_at = schedule_reboot(connection, host["reboot_at"])
     connection.run(f"rm -f {STATE_DIR}/{shlex.quote(unit)}.*", hide=True)
@@ -325,10 +349,12 @@ def upgrade_routeros(host):
     connection = connect(host)
     check_routeros(connection, address)
     connection.run("/system package update check-for-updates once", hide=True)
-    wait_for_routeros_status(connection, address, lambda status: "finding out" not in status.lower())
+    status = wait_for_routeros_status(connection, address, lambda status: "finding out" not in status.lower())
     installed = routeros_get(connection, "/system package update get installed-version")
     latest = routeros_get(connection, "/system package update get latest-version")
-    if not latest or latest == installed:
+    if not latest:
+        raise UpgradeError(f"{address}: RouterOS reported no latest version (status {status!r})")
+    if latest == installed:
         firmware = routerboard_firmware(connection)
         if firmware and firmware[0] != firmware[1]:
             reboot_at = schedule_routeros_reboot(connection, host["reboot_at"], ROUTEROS_FIRMWARE_REBOOT)
@@ -381,8 +407,8 @@ def main():
         print(f"Upgrading {address}")
         try:
             result = upgrade_host(host, unit)
-        except (UpgradeError, UnexpectedExit, *CONNECTION_ERRORS) as error:
-            print(f"error: {error}", file=sys.stderr)
+        except Exception as error:  # one host must not stop the others
+            print(f"error: {address}: {type(error).__name__}: {error}", file=sys.stderr)
             failures.append(address)
             continue
         if result["packages"] or result["reboot_at"]:
@@ -390,6 +416,7 @@ def main():
 
     write_github_output("updated", "true" if updated else "false")
     write_github_output("updated_items", json.dumps(updated, separators=(",", ":")))
+    write_github_output("failed_hosts", json.dumps(failures, separators=(",", ":")))
     if failures:
         print(f"error: upgrade failed on {', '.join(failures)}", file=sys.stderr)
         return 1

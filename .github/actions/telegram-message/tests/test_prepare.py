@@ -267,6 +267,48 @@ class FormatUpgradeMessageTest(unittest.TestCase):
         self.assertIn("• reboot at", message)
         self.assertRegex(message, r"…and \d+ more lines$")
 
+    def test_keeps_the_reboot_of_every_host_when_the_first_has_many_packages(self):
+        packages = [{"name": f"package-{index}", "before": "1.0", "after": "2.0"} for index in range(150)]
+        message = prepare.format_message(
+            "owner/repo",
+            "upgrade",
+            "mainframe",
+            self.RUN_URL,
+            [
+                {"host": "root@app1", "packages": packages, "reboot_at": "2026-12-27 03:30 CET"},
+                {"host": "root@app2", "packages": [], "reboot_at": "2026-12-27 04:30 CET"},
+            ],
+        )
+
+        self.assertLessEqual(len(message), prepare.TELEGRAM_MESSAGE_LIMIT)
+        self.assertIn("*root@app2*\n• reboot at 2026\\-12\\-27 04:30 CET", message)
+        self.assertRegex(message, r"…and \d+ more lines$")
+
+    def test_reports_failed_hosts_in_the_header_and_first(self):
+        message = prepare.format_message(
+            "owner/repo",
+            "upgrade",
+            "mainframe",
+            self.RUN_URL,
+            [{"host": "root@app2", "packages": [{"name": "curl", "before": "1", "after": "2"}], "reboot_at": None}],
+            failed_hosts=["admin@router"],
+        )
+
+        self.assertEqual(
+            message,
+            "*owner/repo* • [upgrade](https://github.com/owner/repo/actions/runs/1) failed • *mainframe*\n"
+            "*admin@router*\n"
+            "• upgrade failed, see the run\n\n"
+            "*root@app2*\n"
+            "• curl: 1 → 2",
+        )
+
+    def test_reports_a_run_where_every_host_failed(self):
+        message = prepare.format_message("owner/repo", "upgrade", "mainframe", self.RUN_URL, [], failed_hosts=["root@app1"])
+
+        self.assertIn(") failed • ", message)
+        self.assertIn("*root@app1*\n• upgrade failed, see the run", message)
+
 
 class MainTest(unittest.TestCase):
     def test_writes_multiline_message_output(self):

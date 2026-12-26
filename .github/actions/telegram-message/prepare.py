@@ -162,13 +162,21 @@ def flatten_items(items):
     return entries
 
 
-def flatten_upgrade_items(items):
-    """The reboot line comes first for each host, so it survives
-    truncation of a long package list."""
-    entries = []
+def validate_failed_hosts(failed_hosts):
+    if not isinstance(failed_hosts, list):
+        raise ValueError("failed-hosts must be a JSON array")
+    return [require_text(host, f"failed-hosts[{index}]") for index, host in enumerate(failed_hosts)]
+
+
+def flatten_upgrade_items(items, failed_hosts=()):
+    """Failures and the reboot lines of every host come before any package,
+    so they survive truncation of a long package list. format_entries
+    still groups the lines by host."""
+    entries = [(host, "• upgrade failed, see the run") for host in failed_hosts]
+    entries.extend(
+        (item["host"], f"• reboot at {escape_markdown(item['reboot_at'])}") for item in items if item["reboot_at"]
+    )
     for item in items:
-        if item["reboot_at"]:
-            entries.append((item["host"], f"• reboot at {escape_markdown(item['reboot_at'])}"))
         entries.extend((item["host"], format_package(package)) for package in item["packages"])
     return entries
 
@@ -184,21 +192,23 @@ def format_entries(entries):
     return "\n\n".join(sections)
 
 
-def format_message(repository, operation, target, run_url, items=None):
+def format_message(repository, operation, target, run_url, items=None, failed_hosts=None):
     repository = require_text(repository, "repository")
     operation = require_text(operation, "operation")
     target = require_text(target, "target")
     run_url = require_text(run_url, "run-url")
     items = [] if items is None else items
+    failed_hosts = validate_failed_hosts([] if failed_hosts is None else failed_hosts)
+    outcome = "failed" if failed_hosts else "completed"
     if operation == "upgrade":
-        entries = flatten_upgrade_items(validate_upgrade_items(items))
+        entries = flatten_upgrade_items(validate_upgrade_items(items), failed_hosts)
         noun = "lines"
     else:
         entries = flatten_items(validate_items(items))
         noun = "services"
     header = (
         f"*{escape_markdown(repository)}* • "
-        f"[{escape_markdown(operation)}]({escape_link_url(run_url)}) completed • "
+        f"[{escape_markdown(operation)}]({escape_link_url(run_url)}) {outcome} • "
         f"*{escape_markdown(target)}*"
     )
     if not entries:
@@ -234,6 +244,7 @@ def main():
         target=os.environ["TARGET"],
         run_url=os.environ["RUN_URL"],
         items=items,
+        failed_hosts=json.loads(os.environ.get("FAILED_HOSTS") or "[]"),
     )
     write_output(message)
     return 0

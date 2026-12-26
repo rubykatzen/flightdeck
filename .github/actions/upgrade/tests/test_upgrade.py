@@ -38,6 +38,7 @@ class FakeConnection:
         self.packages = list(packages or [{}])
         self.status = status
         self.reboot_required = reboot_required
+        self.scheduled = "2026-12-27 03:30 CET\n"
 
     def run(self, command, hide=False, in_stream=None, warn=False):
         self.commands.append(command)
@@ -54,7 +55,7 @@ class FakeConnection:
         if command.startswith("test -e /var/run/reboot-required"):
             return SimpleNamespace(stdout="yes\n" if self.reboot_required else "")
         if command == upgrade.SCHEDULED_REBOOT:
-            return SimpleNamespace(stdout="2026-12-27 03:30 CET\n")
+            return SimpleNamespace(stdout=self.scheduled)
         if command.startswith("tail "):
             return SimpleNamespace(stdout="E: Unable to fetch some archives\n")
         return SimpleNamespace(stdout="")
@@ -169,6 +170,11 @@ class ScheduleRebootTest(unittest.TestCase):
         self.assertEqual(upgrade.schedule_reboot(fake, "03:30"), "2026-12-27 03:30 CET")
         self.assertIn("shutdown -r 03:30 'flightdeck upgrade'", fake.commands)
 
+    def test_falls_back_to_reboot_at_when_the_scheduled_time_cannot_be_read(self):
+        fake = FakeConnection(reboot_required=True)
+        fake.scheduled = ""
+        self.assertEqual(upgrade.schedule_reboot(fake, "03:30"), "03:30 host time")
+
 
 class UpgradeHostTest(unittest.TestCase):
     def test_reports_changed_packages_and_the_scheduled_reboot(self):
@@ -190,6 +196,19 @@ class UpgradeHostTest(unittest.TestCase):
         )
         self.assertIn(f"rm -f {upgrade.STATE_DIR}/{UNIT}.*", after.commands)
 
+    def test_cancels_a_pending_reboot_before_starting_apt(self):
+        before = FakeConnection()
+        after = FakeConnection(status=0)
+        with (
+            patch.object(upgrade, "connect", return_value=before),
+            patch.object(upgrade, "wait_for_status", return_value=(after, 0)),
+        ):
+            upgrade.upgrade_host(HOST, UNIT)
+
+        cancel = before.commands.index("shutdown -c")
+        start = next(index for index, command in enumerate(before.commands) if command.startswith("systemd-run"))
+        self.assertLess(cancel, start)
+
     def test_fails_with_the_log_tail_when_apt_fails(self):
         before = FakeConnection()
         after = FakeConnection(status=100)
@@ -200,6 +219,17 @@ class UpgradeHostTest(unittest.TestCase):
         ):
             upgrade.upgrade_host(HOST, UNIT)
         self.assertFalse(any(command.startswith("rm -f") for command in after.commands))
+
+    def test_schedules_a_pending_reboot_again_when_apt_fails(self):
+        before = FakeConnection()
+        after = FakeConnection(status=100, reboot_required=True)
+        with (
+            patch.object(upgrade, "connect", return_value=before),
+            patch.object(upgrade, "wait_for_status", return_value=(after, 100)),
+            self.assertRaisesRegex(upgrade.UpgradeError, "scheduled again for 2026-12-27 03:30 CET"),
+        ):
+            upgrade.upgrade_host(HOST, UNIT)
+        self.assertIn("shutdown -r 03:30 'flightdeck upgrade'", after.commands)
 
 
 ROUTER = {"address": "admin@192.168.88.1", "os": "routeros", "reboot_at": "04:00", "via": "root@100.75.53.13"}
@@ -312,7 +342,8 @@ class UpgradeRouterOSTest(unittest.TestCase):
         self.assertIn('/system scheduler remove [find name="flightdeck-upgrade"]', router.commands)
         self.assertIn(
             "/system scheduler add name=flightdeck-upgrade start-date=2026-12-27 start-time=04:00:00 "
-            'interval=0 on-event="/system reboot" comment="flightdeck upgrade"',
+            'interval=0 on-event="/system scheduler remove [find name=flightdeck-upgrade]; /system reboot" '
+            'comment="flightdeck upgrade"',
             router.commands,
         )
 
@@ -350,7 +381,8 @@ class UpgradeRouterOSTest(unittest.TestCase):
         self.assertNotIn("/system package update download", router.commands)
         self.assertIn(
             "/system scheduler add name=flightdeck-upgrade start-date=2026-12-27 start-time=04:00:00 interval=0 "
-            'on-event="/system routerboard upgrade; :delay 10s; /system reboot" comment="flightdeck upgrade"',
+            'on-event="/system scheduler remove [find name=flightdeck-upgrade]; /system routerboard upgrade; '
+            ':delay 10s; /system reboot" comment="flightdeck upgrade"',
             router.commands,
         )
         self.assertNotIn("/system routerboard upgrade", router.commands)
@@ -364,7 +396,7 @@ class UpgradeRouterOSTest(unittest.TestCase):
             result = upgrade.upgrade_host(ROUTER, UNIT)
 
         self.assertEqual([package["name"] for package in result["packages"]], ["routeros"])
-        self.assertTrue(any('on-event="/system reboot"' in command for command in router.commands))
+        self.assertTrue(any(f'on-event="{upgrade.ROUTEROS_REBOOT}"' in command for command in router.commands))
 
     def test_skips_firmware_on_a_device_without_routerboard(self):
         router = FakeRouter(latest="7.16.1", statuses=["System is already up to date"], routerboard="false")
@@ -402,6 +434,12 @@ class UpgradeRouterOSTest(unittest.TestCase):
         ):
             upgrade.upgrade_host(ROUTER, UNIT)
 
+    def test_fails_when_no_latest_version_is_reported(self):
+        router = FakeRouter(latest="", statuses=["System is already up to date"])
+        with patch.object(upgrade, "connect", return_value=router), self.assertRaisesRegex(upgrade.UpgradeError, "no latest version"):
+            upgrade.upgrade_host(ROUTER, UNIT)
+        self.assertFalse(any(command.startswith("/system scheduler remove") for command in router.commands))
+
     def test_fails_on_an_error_status(self):
         router = FakeRouter(statuses=["ERROR: could not resolve dns name"])
         with patch.object(upgrade, "connect", return_value=router), self.assertRaisesRegex(upgrade.UpgradeError, "could not resolve"):
@@ -438,6 +476,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertIn("updated=false\n", outputs)
         self.assertIn("updated_items=[]\n", outputs)
+        self.assertIn("failed_hosts=[]\n", outputs)
         self.assertIn("target_name=mainframe\n", outputs)
 
     def test_reports_only_hosts_where_something_changed(self):
@@ -482,6 +521,28 @@ class MainTest(unittest.TestCase):
         self.assertEqual(exit_code, 1)
         self.assertIn("updated=true\n", outputs)
         self.assertIn("root@app2", outputs)
+        self.assertIn('failed_hosts=["root@app1"]\n', outputs)
+
+    def test_an_unexpected_error_on_one_host_does_not_stop_the_others(self):
+        manifest = (
+            "hosts:\n"
+            "  - {address: admin@router, os: routeros, reboot_at: \"04:00\"}\n"
+            "  - {address: root@app2, os: ubuntu, reboot_at: \"04:30\"}\n"
+        )
+        results = [
+            ValueError("time data 'garbage' does not match format '%Y-%m-%d'"),
+            {"host": "root@app2", "packages": [], "reboot_at": "2026-12-27 04:30 CET"},
+        ]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(upgrade, "upgrade_host", side_effect=results) as fake_upgrade_host,
+        ):
+            exit_code, outputs = self._run_main(directory, manifest)
+
+        self.assertEqual(fake_upgrade_host.call_count, 2)
+        self.assertEqual(exit_code, 1)
+        self.assertIn("updated=true\n", outputs)
+        self.assertIn('failed_hosts=["admin@router"]\n', outputs)
 
 
 if __name__ == "__main__":

@@ -26,11 +26,14 @@ outputs:
   updated-items:
     description: JSON array of host, changed packages, and scheduled reboot time, for hosts where something changed.
     value: ${{ steps.run.outputs.updated_items }}
+  failed-hosts:
+    description: JSON array of the addresses of hosts whose upgrade failed.
+    value: ${{ steps.run.outputs.failed_hosts }}
   target-name:
     description: This target's name, derived from the manifest's own filename.
     value: ${{ steps.run.outputs.target_name }}
   telegram-message:
-    description: Upgrade notification formatted as Telegram MarkdownV2, or empty when nothing changed.
+    description: Upgrade notification formatted as Telegram MarkdownV2, or empty when nothing changed and no host failed.
     value: ${{ steps.prepare-notification.outputs.message }}
 runs:
   using: composite
@@ -60,7 +63,7 @@ runs:
         jq -n --arg target_manifest "$TARGET_MANIFEST" '{target_manifest: $target_manifest}' \
           | python3 "$GITHUB_ACTION_PATH/upgrade.py"
     - name: Prepare notification
-      if: ${{ !cancelled() && steps.run.outputs.updated == 'true' }}
+      if: ${{ !cancelled() && (steps.run.outputs.updated == 'true' || (steps.run.outputs.failed_hosts != '' && steps.run.outputs.failed_hosts != '[]')) }}
       id: prepare-notification
       shell: bash
       env:
@@ -69,4 +72,5 @@ runs:
         TARGET: ${{ steps.run.outputs.target_name }}
         RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
         ITEMS: ${{ steps.run.outputs.updated_items }}
+        FAILED_HOSTS: ${{ steps.run.outputs.failed_hosts }}
       run: python3 "$GITHUB_ACTION_PATH/../telegram-message/prepare.py"

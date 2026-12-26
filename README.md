@@ -494,7 +494,7 @@ jobs:
           # tailscale-oauth-client-id: ${{ vars.TAILSCALE_OAUTH_CLIENT_ID }}
           # tailscale-oauth-secret: ${{ secrets.TAILSCALE_OAUTH_SECRET }}
       - name: Notify Telegram
-        if: ${{ !cancelled() && steps.upgrade.outputs.updated == 'true' }}
+        if: ${{ !cancelled() && steps.upgrade.outputs.telegram-message != '' }}
         uses: rubykatzen/baseline/.github/actions/send-telegram-message@v0.19.1
         with:
           message: ${{ steps.upgrade.outputs.telegram-message }}
@@ -503,7 +503,7 @@ jobs:
           parse-mode: MarkdownV2
 ```
 
-The action prepares `telegram-message` only when a host changed packages or has a reboot scheduled; a pending reboot from an earlier run is reported again until it happens. It fails the run when a host is unreachable or its upgrade fails, after attempting every other host, and still writes outputs for the hosts that succeeded, which is why the notification step checks `!cancelled()` rather than relying on the default `success()`.
+The action prepares `telegram-message` only when a host changed packages, has a reboot scheduled or failed; a pending reboot from an earlier run is reported again until it happens. It fails the run when a host is unreachable or its upgrade fails, after attempting every other host, names the failed hosts in the message, and still writes outputs for the hosts that succeeded, which is why the notification step checks `!cancelled()` rather than relying on the default `success()`.
 
 `upgrade.yml` runs this daily at `0 1 * * *` UTC and on `workflow_dispatch`.
 

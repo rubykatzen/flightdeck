@@ -21,7 +21,7 @@ jobs:
           # tailscale-oauth-client-id: ${{ vars.TAILSCALE_OAUTH_CLIENT_ID }}  # optional, default: unset (skip joining a tailnet)
           # tailscale-oauth-secret: ${{ secrets.TAILSCALE_OAUTH_SECRET }}    # required only if tailscale-oauth-client-id is set
       - name: Notify Telegram
-        if: ${{ !cancelled() && steps.upgrade.outputs.updated == 'true' }}
+        if: ${{ !cancelled() && steps.upgrade.outputs.telegram-message != '' }}
         uses: rubykatzen/baseline/.github/actions/send-telegram-message@v0.19.1
         with:
           message: ${{ steps.upgrade.outputs.telegram-message }}
@@ -61,9 +61,9 @@ On Ubuntu the action needs to connect as `root`, since it runs apt, `systemd-run
 
 ## Behaviour On Ubuntu
 
-1. Run `apt-get update` and `apt-get full-upgrade`, without prompts, for every configured apt repository. A configuration file the administrator changed keeps the installed version (`--force-confold`); one they never touched takes the maintainer's version (`--force-confdef`). `needrestart` restarts affected services automatically.
-2. If `/var/run/reboot-required` exists, schedule a reboot with `shutdown -r <reboot_at>`, which is the next time the host's own clock reaches `reboot_at`. A reboot still pending from an earlier run is scheduled and reported again.
-3. Report the packages that were upgraded, installed or removed, and the scheduled reboot time, as `updated-items` and a prepared `telegram-message`. A host where nothing changed and no reboot is pending is left out; when that is every host, `updated` is `'false'` and no message is prepared.
+1. Cancel a reboot still pending from an earlier run (`shutdown -c`), so a run that starts late cannot be interrupted by it in the middle of `dpkg`. Then run `apt-get update` and `apt-get full-upgrade`, without prompts, for every configured apt repository. A configuration file the administrator changed keeps the installed version (`--force-confold`); one they never touched takes the maintainer's version (`--force-confdef`). `needrestart` restarts affected services automatically.
+2. If `/var/run/reboot-required` exists, schedule a reboot with `shutdown -r <reboot_at>`, which is the next time the host's own clock reaches `reboot_at`. A reboot still pending from an earlier run is scheduled and reported again, also when this run's apt failed.
+3. Report the packages that were upgraded, installed or removed, and the scheduled reboot time, as `updated-items` and a prepared `telegram-message`. A host where nothing changed and no reboot is pending is left out; when that is every host, `updated` is `'false'` and no message is prepared unless a host failed.
 
 Installing and rebooting are deliberately separate. GitHub does not guarantee when a scheduled workflow starts, so packages are installed whenever the run happens, and the host's own clock takes care of the reboot.
 
@@ -73,11 +73,11 @@ Policy is rolling release: no backups, held packages or per-package exceptions. 
 
 1. Run `/system package update check-for-updates once` against the update channel already configured on the router; the action never changes the channel.
 2. If the latest version differs from the installed one, run `/system package update download` and wait until the status reports the download is complete. Nothing is installed yet.
-3. Schedule the reboot that installs it: a one-shot `/system scheduler` entry named `flightdeck-upgrade` that runs `/system reboot` at the next `reboot_at` on the router's own clock. Any earlier `flightdeck-upgrade` entry is replaced, and removed when the router is already up to date.
-4. Once RouterOS is current, compare the RouterBOOT firmware (`/system routerboard`, the bootloader on the board itself). New firmware ships inside the RouterOS package but is only written by `/system routerboard upgrade` and applied by a further reboot. When `current-firmware` lags behind `upgrade-firmware`, the scheduler entry for the next `reboot_at` runs `/system routerboard upgrade; :delay 10s; /system reboot` instead, so the firmware is written right before the reboot. A device without RouterBOARD firmware, such as a CHR virtual machine, skips this step.
+3. Schedule the reboot that installs it: a one-shot `/system scheduler` entry named `flightdeck-upgrade` that removes itself and runs `/system reboot` at the next `reboot_at` on the router's own clock. Removing itself first keeps the entry from firing a second time when the router boots with its clock behind. Any earlier `flightdeck-upgrade` entry is replaced, and removed when the router is already up to date.
+4. Once RouterOS is current, compare the RouterBOOT firmware (`/system routerboard`, the bootloader on the board itself). New firmware ships inside the RouterOS package but is only written by `/system routerboard upgrade` and applied by a further reboot. When `current-firmware` lags behind `upgrade-firmware`, the scheduler entry for the next `reboot_at` runs `/system routerboard upgrade; :delay 10s; /system reboot` after removing itself instead, so the firmware is written right before the reboot. A device without RouterBOARD firmware, such as a CHR virtual machine, skips this step.
 5. Report the version change (`routeros`, or `routerboot` for the firmware) and the reboot time. Anything downloaded or scheduled by an earlier run but not yet applied is scheduled and reported again.
 
-A new RouterOS version therefore takes two nights: RouterOS is installed by the first reboot and the firmware by the second, each at `reboot_at`, so a router never reboots more than once a night or outside its window. The firmware upgrade runs from the scheduler rather than the SSH session because interactively it asks for confirmation; `auto-upgrade` in `/system routerboard settings` is left as configured. The router reports a failed check or download as a status starting with `ERROR`, which fails that host.
+A new RouterOS version therefore takes two nights: RouterOS is installed by the first reboot and the firmware by the second, each at `reboot_at`, so a router never reboots more than once a night or outside its window. The firmware upgrade runs from the scheduler rather than the SSH session because interactively it asks for confirmation; `auto-upgrade` in `/system routerboard settings` is left as configured. The router reports a failed check or download as a status starting with `ERROR`, which fails that host, as does an empty latest version; neither touches an existing scheduler entry. RouterOS exits 0 over SSH even when a command fails, so the scheduler entry is read back and the host fails unless it matches and its policy includes `reboot`.
 
 ## Surviving A Dropped Connection
 
@@ -87,4 +87,4 @@ The files of a successful run are removed afterwards. After a failed run the log
 
 ## Failures
 
-Every opted-in host is attempted, even after an earlier one failed. The action then fails if any host was unreachable, was not running the expected OS, or its upgrade failed or timed out, so the run shows up as failed. Outputs for the hosts that succeeded are still written, so a caller using `!cancelled()` as above still sends their notification.
+Every opted-in host is attempted, whatever went wrong on an earlier one. The action then fails if any host was unreachable, was not running the expected OS, answered unexpectedly, or its upgrade failed or timed out, so the run shows up as failed. Their addresses are listed in `failed-hosts`, and the prepared `telegram-message` then says `failed` and lists them first, so a message is prepared even when every host failed. Outputs for the hosts that succeeded are still written, so a caller using `!cancelled()` as above still sends the notification. Details stay in the job log, not in the message.
