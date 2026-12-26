@@ -64,6 +64,29 @@ class FakeConnection:
         return SimpleNamespace(stdout="")
 
 
+class HostAddressTest(unittest.TestCase):
+    def test_returns_a_plain_string_host_as_is(self):
+        self.assertEqual(renovate.host_address("deploy@host"), "deploy@host")
+
+    def test_returns_the_address_of_a_host_object(self):
+        host = {"address": "root@host", "os": "ubuntu", "reboot_at": "03:30"}
+        self.assertEqual(renovate.host_address(host), "root@host")
+
+
+class ConnectTest(unittest.TestCase):
+    def test_connects_directly_without_via(self):
+        with patch.object(renovate, "Connection") as fake_connection:
+            renovate.connect("deploy@host")
+        fake_connection.assert_called_once_with("deploy@host", gateway=None)
+
+    def test_connects_through_the_via_jump_host(self):
+        with patch.object(renovate, "Connection") as fake_connection:
+            renovate.connect({"address": "root@10.0.0.5", "via": "root@bastion"})
+        self.assertEqual(fake_connection.call_args_list[0].args, ("root@bastion",))
+        self.assertEqual(fake_connection.call_args_list[1].args, ("root@10.0.0.5",))
+        self.assertIs(fake_connection.call_args_list[1].kwargs["gateway"], fake_connection.return_value)
+
+
 class ExpandHomeTest(unittest.TestCase):
     def test_expands_tilde_prefix(self):
         self.assertEqual(renovate.expand_home("~/flightdeck", "/home/deploy"), "/home/deploy/flightdeck")
@@ -324,6 +347,22 @@ class MainTest(unittest.TestCase):
         fake_renovate_host.assert_any_call("deploy@host", "~/flightdeck", "gatus")
         self.assertEqual(fake_renovate_host.call_count, 2)
         fake_prune_host.assert_called_once_with("deploy@host")
+
+    def test_renovates_a_host_given_as_an_object_by_its_address(self):
+        manifest = (
+            "apps:\n  traefik: {}\n"
+            "hosts:\n  - address: root@host\n    os: ubuntu\n    reboot_at: \"03:30\"\n"
+        )
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(renovate, "renovate_host", return_value=[]) as fake_renovate_host,
+            patch.object(renovate, "prune_host") as fake_prune_host,
+        ):
+            self._run_main(directory, [], manifest)
+
+        host = {"address": "root@host", "os": "ubuntu", "reboot_at": "03:30"}
+        fake_renovate_host.assert_called_once_with(host, "~/flightdeck", "traefik")
+        fake_prune_host.assert_called_once_with(host)
 
     def test_skips_a_target_with_no_apps_when_apps_is_empty(self):
         with (

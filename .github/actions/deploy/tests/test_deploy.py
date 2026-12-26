@@ -88,6 +88,47 @@ class ValidateConfigTest(unittest.TestCase):
             deploy.validate_config({**self.VALID, "sops_age_key": ""})
 
 
+class HostAddressTest(unittest.TestCase):
+    def test_returns_a_plain_string_host_as_is(self):
+        self.assertEqual(deploy.host_address("deploy@host"), "deploy@host")
+
+    def test_returns_the_address_of_a_host_object(self):
+        host = {"address": "root@host", "os": "ubuntu", "reboot_at": "03:30"}
+        self.assertEqual(deploy.host_address(host), "root@host")
+
+
+class ConnectTest(unittest.TestCase):
+    def test_connects_through_the_via_jump_host(self):
+        with patch.object(deploy, "Connection") as fake_connection:
+            deploy.connect({"address": "root@10.0.0.5", "via": "root@bastion"})
+        self.assertEqual(fake_connection.call_args_list[0].args, ("root@bastion",))
+        self.assertEqual(fake_connection.call_args_list[1].args, ("root@10.0.0.5",))
+        self.assertIs(fake_connection.call_args_list[1].kwargs["gateway"], fake_connection.return_value)
+
+
+class SkipTargetWithoutAppsTest(unittest.TestCase):
+    def test_skips_an_upgrade_only_target_without_connecting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest_path = Path(directory) / "routers.yml"
+            manifest_path.write_text(
+                "hosts:\n  - {address: admin@router, os: routeros, reboot_at: \"04:00\"}\n"
+                "ssh_private_key_secret: KEY\n"
+            )
+            output_path = Path(directory) / "outputs"
+            config = {"target_manifest": str(manifest_path), "sops_age_key": ""}
+            with (
+                patch.object(sys, "stdin", io.StringIO(json.dumps(config))),
+                patch.dict(os.environ, {"GITHUB_OUTPUT": str(output_path)}),
+                patch.object(deploy, "deploy_to_host") as fake_deploy_to_host,
+            ):
+                deploy.main()
+            outputs = output_path.read_text()
+
+        fake_deploy_to_host.assert_not_called()
+        self.assertIn("deployed=false\n", outputs)
+        self.assertIn("target_name=routers\n", outputs)
+
+
 class ExpandHomeTest(unittest.TestCase):
     def test_expands_tilde_prefix(self):
         self.assertEqual(deploy.expand_home("~/flightdeck", "/home/deploy"), "/home/deploy/flightdeck")
@@ -628,7 +669,7 @@ class MainTest(unittest.TestCase):
             host, archive_path, apps, networks, deploy_config = fake_deploy_to_host.call_args[0][:5]
             expected = ("deploy@host", Path(directory) / "release.tar.gz", ["traefik"], [], config_arg)
             self.assertEqual((host, archive_path, apps, networks, deploy_config), expected)
-            self.assertEqual(output_path.read_text(), "target_name=heimdall\n")
+            self.assertEqual(output_path.read_text(), "target_name=heimdall\ndeployed=true\n")
 
     def test_raises_when_sops_age_key_missing(self):
         with tempfile.TemporaryDirectory() as directory:

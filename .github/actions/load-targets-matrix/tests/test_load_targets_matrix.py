@@ -109,6 +109,117 @@ class LoadTargetsMatrixTest(unittest.TestCase):
         with self.assertRaisesRegex(load_targets_matrix.ManifestError, "must set sops_age_key_secret"):
             load_targets_matrix.build_matrix(self.directory)
 
+    def _write_hosts(self, hosts_yaml):
+        (self.directory / "heimdall.yml").write_text(
+            HEIMDALL.replace("hosts: [root@100.75.53.13]\n", hosts_yaml)
+        )
+
+    def test_accepts_host_objects_alongside_strings(self):
+        self._write_hosts(
+            "hosts:\n"
+            "  - address: root@app1.example.com\n"
+            "    os: ubuntu\n"
+            '    reboot_at: "03:30"\n'
+            "  - address: root@app2.example.com\n"
+            "  - deploy@app3.example.com\n"
+        )
+        matrix = load_targets_matrix.build_matrix(self.directory)
+        item = next(item for item in matrix["include"] if item["name"] == "heimdall")
+        self.assertEqual(
+            item["hosts"],
+            [
+                {"address": "root@app1.example.com", "os": "ubuntu", "reboot_at": "03:30"},
+                {"address": "root@app2.example.com"},
+                "deploy@app3.example.com",
+            ],
+        )
+
+    def test_rejects_host_object_without_address(self):
+        self._write_hosts("hosts:\n  - os: ubuntu\n    reboot_at: \"03:30\"\n")
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, r"hosts\[0\] must set address"):
+            load_targets_matrix.build_matrix(self.directory)
+
+    def test_rejects_unknown_host_fields(self):
+        self._write_hosts("hosts:\n  - address: root@host\n    port: 2222\n")
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, "unknown fields: port"):
+            load_targets_matrix.build_matrix(self.directory)
+
+    def test_rejects_unsupported_os(self):
+        self._write_hosts("hosts:\n  - address: root@host\n    os: windows\n    reboot_at: \"03:30\"\n")
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, "os must be one of: ubuntu, routeros"):
+            load_targets_matrix.build_matrix(self.directory)
+
+    def test_rejects_os_without_reboot_at(self):
+        self._write_hosts("hosts:\n  - address: root@host\n    os: ubuntu\n")
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, "must set reboot_at"):
+            load_targets_matrix.build_matrix(self.directory)
+
+    def test_rejects_unquoted_reboot_at_parsed_by_yaml_as_a_number(self):
+        self._write_hosts("hosts:\n  - address: root@host\n    os: ubuntu\n    reboot_at: 14:30\n")
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, "quoted"):
+            load_targets_matrix.build_matrix(self.directory)
+
+    def test_rejects_out_of_range_reboot_at(self):
+        self._write_hosts("hosts:\n  - address: root@host\n    os: ubuntu\n    reboot_at: \"24:00\"\n")
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, "must set reboot_at"):
+            load_targets_matrix.build_matrix(self.directory)
+
+    def test_rejects_reboot_at_without_os(self):
+        self._write_hosts("hosts:\n  - address: root@host\n    reboot_at: \"03:30\"\n")
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, "reboot_at without os"):
+            load_targets_matrix.build_matrix(self.directory)
+
+    def test_accepts_a_host_reached_through_a_jump_host(self):
+        self._write_hosts("hosts:\n  - address: root@10.0.0.5\n    via: root@bastion.example.com\n")
+        matrix = load_targets_matrix.build_matrix(self.directory)
+        item = next(item for item in matrix["include"] if item["name"] == "heimdall")
+        self.assertEqual(item["hosts"], [{"address": "root@10.0.0.5", "via": "root@bastion.example.com"}])
+
+    def test_rejects_an_empty_via(self):
+        self._write_hosts("hosts:\n  - address: root@host\n    via: \"\"\n")
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, "must set via"):
+            load_targets_matrix.build_matrix(self.directory)
+
+    def test_accepts_an_upgrade_only_target_without_apps(self):
+        (self.directory / "routers.yml").write_text(
+            "hosts:\n"
+            "  - address: admin@192.168.88.1\n"
+            "    os: routeros\n"
+            '    reboot_at: "04:00"\n'
+            "    via: root@100.75.53.13\n"
+            "ssh_private_key_secret: ROUTERS_SSH_PRIVATE_KEY\n"
+        )
+        matrix = load_targets_matrix.build_matrix(self.directory)
+        item = next(item for item in matrix["include"] if item["name"] == "routers")
+        self.assertNotIn("apps", item)
+        self.assertNotIn("sops_age_key_secret", item)
+
+    def test_rejects_a_target_without_apps_whose_host_is_not_upgraded(self):
+        (self.directory / "routers.yml").write_text(
+            "hosts: [admin@192.168.88.1]\nssh_private_key_secret: ROUTERS_SSH_PRIVATE_KEY\n"
+        )
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, "has no apps, so every host must set os"):
+            load_targets_matrix.build_matrix(self.directory)
+
+    def test_still_requires_every_app_field_once_one_is_set(self):
+        (self.directory / "routers.yml").write_text(
+            "apps:\n  traefik: {}\n"
+            "hosts:\n  - {address: root@host, os: ubuntu, reboot_at: \"04:00\"}\n"
+            "ssh_private_key_secret: KEY\n"
+        )
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, "must set app_refs"):
+            load_targets_matrix.build_matrix(self.directory)
+
+    def test_rejects_routeros_hosts_in_a_target_with_apps(self):
+        self._write_hosts("hosts:\n  - address: admin@router\n    os: routeros\n    reboot_at: \"04:00\"\n")
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, "cannot use os routeros"):
+            load_targets_matrix.build_matrix(self.directory)
+
+    def test_rejects_non_string_non_object_host(self):
+        self._write_hosts("hosts: [42]\n")
+        with self.assertRaisesRegex(load_targets_matrix.ManifestError, "string or an object"):
+            load_targets_matrix.build_matrix(self.directory)
+
 
 if __name__ == "__main__":
     unittest.main()

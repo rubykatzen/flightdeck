@@ -26,8 +26,11 @@ inputs:
     required: false
     default: tag:ci
 outputs:
+  deployed:
+    description: "'true' once the target was deployed, 'false' when it was skipped because it has no apps."
+    value: ${{ steps.run.outputs.deployed }}
   telegram-message:
-    description: Successful deploy notification formatted as Telegram MarkdownV2.
+    description: Successful deploy notification formatted as Telegram MarkdownV2, or empty when the target was skipped.
     value: ${{ steps.prepare-notification.outputs.message }}
 runs:
   using: composite
@@ -69,6 +72,7 @@ runs:
           '{target_manifest: $target_manifest, sops_age_key: $sops_age_key}' \
           | python3 "$GITHUB_ACTION_PATH/deploy.py"
     - name: Prepare notification
+      if: steps.run.outputs.deployed == 'true'
       id: prepare-notification
       shell: bash
       env:
