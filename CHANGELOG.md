@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.0](https://github.com/rubykatzen/flightdeck/compare/v1.10.0...v1.11.0) (2026-12-26)
+
+
+### Features
+
+* **upgrade:** add an action that upgrades host operating systems ([#254](https://github.com/rubykatzen/flightdeck/issues/254)) ([02b4f9d](https://github.com/rubykatzen/flightdeck/commit/02b4f9d41c6b3da1dc0b05f60c754310a0125678))
+
 ## [1.10.0](https://github.com/rubykatzen/flightdeck/compare/v1.9.0...v1.10.0) (2026-12-25)
 
 
