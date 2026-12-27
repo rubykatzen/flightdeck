@@ -99,6 +99,7 @@ def validate_upgrade_items(items):
                 "host": require_text(item.get("host"), f"items[{index}].host"),
                 "packages": validated_packages,
                 "reboot_at": optional_text(item.get("reboot_at"), f"items[{index}].reboot_at"),
+                "os": optional_text(item.get("os"), f"items[{index}].os"),
             }
         )
     return validated
@@ -162,6 +163,21 @@ def flatten_items(items):
     return entries
 
 
+def summarize_packages(packages):
+    """One line counting upgraded, installed and removed packages, leaving
+    out a category that is zero: an apt run can change hundreds, and the
+    full list is in the job log and `updated-items`."""
+    counts = (
+        ("upgraded", sum(1 for package in packages if package["before"] and package["after"])),
+        ("installed", sum(1 for package in packages if package["before"] is None)),
+        ("removed", sum(1 for package in packages if package["after"] is None)),
+    )
+    (first_label, first_count), *rest = [(label, count) for label, count in counts if count]
+    noun = "package" if first_count == 1 else "packages"
+    parts = [f"{first_count} {noun} {first_label}", *(f"{count} {label}" for label, count in rest)]
+    return f"• {', '.join(parts)}"
+
+
 def validate_failed_hosts(failed_hosts):
     if not isinstance(failed_hosts, list):
         raise ValueError("failed-hosts must be a JSON array")
@@ -169,15 +185,19 @@ def validate_failed_hosts(failed_hosts):
 
 
 def flatten_upgrade_items(items, failed_hosts=()):
-    """Failures and the reboot lines of every host come before any package,
-    so they survive truncation of a long package list. format_entries
+    """Failures and the reboot lines of every host come first, so they
+    survive truncation. A router lists its few version changes (`routeros`,
+    `routerboot`); any other host gets a single count line. format_entries
     still groups the lines by host."""
     entries = [(host, "• upgrade failed, see the run") for host in failed_hosts]
     entries.extend(
         (item["host"], f"• reboot at {escape_markdown(item['reboot_at'])}") for item in items if item["reboot_at"]
     )
     for item in items:
-        entries.extend((item["host"], format_package(package)) for package in item["packages"])
+        if item["os"] == "routeros":
+            entries.extend((item["host"], format_package(package)) for package in item["packages"])
+        elif item["packages"]:
+            entries.append((item["host"], summarize_packages(item["packages"])))
     return entries
 
 

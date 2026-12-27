@@ -377,9 +377,10 @@ def upgrade_routeros(host):
 
 
 def upgrade_host(host, unit):
-    if host["os"] == "routeros":
-        return upgrade_routeros(host)
-    return upgrade_ubuntu(host, unit)
+    """The result also carries the host's `os`, so the notification can
+    summarize a long apt package list but keep a router's version line."""
+    result = upgrade_routeros(host) if host["os"] == "routeros" else upgrade_ubuntu(host, unit)
+    return {**result, "os": host["os"]}
 
 
 def write_github_output(name, value):

@@ -192,6 +192,7 @@ class UpgradeHostTest(unittest.TestCase):
                 "host": "root@app1.example.com",
                 "packages": [{"name": "openssl", "before": "3.0.2-1", "after": "3.0.2-2"}],
                 "reboot_at": "2026-12-27 03:30 CET",
+                "os": "ubuntu",
             },
         )
         self.assertIn(f"rm -f {upgrade.STATE_DIR}/{UNIT}.*", after.commands)
@@ -336,6 +337,7 @@ class UpgradeRouterOSTest(unittest.TestCase):
                 "host": "admin@192.168.88.1",
                 "packages": [{"name": "routeros", "before": "7.16.1", "after": "7.16.2"}],
                 "reboot_at": "2026-12-27 04:00 Europe/Berlin",
+                "os": "routeros",
             },
         )
         self.assertIn("/system package update download", router.commands)
@@ -360,7 +362,7 @@ class UpgradeRouterOSTest(unittest.TestCase):
         with patch.object(upgrade, "connect", return_value=router):
             result = upgrade.upgrade_host(ROUTER, UNIT)
 
-        self.assertEqual(result, {"host": "admin@192.168.88.1", "packages": [], "reboot_at": None})
+        self.assertEqual(result, {"host": "admin@192.168.88.1", "packages": [], "reboot_at": None, "os": "routeros"})
         self.assertNotIn("/system package update download", router.commands)
         self.assertFalse(any(command.startswith("/system scheduler add") for command in router.commands))
         self.assertIn('/system scheduler remove [find name="flightdeck-upgrade"]', router.commands)
@@ -376,6 +378,7 @@ class UpgradeRouterOSTest(unittest.TestCase):
                 "host": "admin@192.168.88.1",
                 "packages": [{"name": "routerboot", "before": "7.15.3", "after": "7.16.1"}],
                 "reboot_at": "2026-12-27 04:00 Europe/Berlin",
+                "os": "routeros",
             },
         )
         self.assertNotIn("/system package update download", router.commands)
