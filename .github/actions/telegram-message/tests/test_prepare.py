@@ -199,24 +199,25 @@ class FormatMessageTest(unittest.TestCase):
 class FormatUpgradeMessageTest(unittest.TestCase):
     RUN_URL = "https://github.com/owner/repo/actions/runs/1"
 
-    def test_lists_the_reboot_first_then_changed_packages_per_host(self):
-        message = prepare.format_message(
-            "owner/repo",
-            "upgrade",
-            "mainframe",
-            self.RUN_URL,
+    def format(self, items, failed_hosts=None):
+        return prepare.format_message("owner/repo", "upgrade", "mainframe", self.RUN_URL, items, failed_hosts=failed_hosts)
+
+    def test_counts_packages_per_host_after_every_reboot_line(self):
+        message = self.format(
             [
                 {
                     "host": "root@app1.example.com",
+                    "os": "ubuntu",
                     "packages": [
                         {"name": "linux-image-6.8.0-52", "before": None, "after": "6.8.0-52.53"},
                         {"name": "old-tool", "before": "1.0", "after": None},
                         {"name": "openssl", "before": "3.0.2-1", "after": "3.0.2-2"},
+                        {"name": "curl", "before": "8.5.0-1", "after": "8.5.0-2"},
                     ],
                     "reboot_at": "2026-12-27 03:30 CET",
                 },
-                {"host": "root@app2.example.com", "packages": [], "reboot_at": "2026-12-27 04:30 CET"},
-            ],
+                {"host": "root@app2.example.com", "os": "ubuntu", "packages": [], "reboot_at": "2026-12-27 04:30 CET"},
+            ]
         )
 
         self.assertEqual(
@@ -224,73 +225,63 @@ class FormatUpgradeMessageTest(unittest.TestCase):
             "*owner/repo* • [upgrade](https://github.com/owner/repo/actions/runs/1) completed • *mainframe*\n"
             "*root@app1\\.example\\.com*\n"
             "• reboot at 2026\\-12\\-27 03:30 CET\n"
-            "• linux\\-image\\-6\\.8\\.0\\-52: installed 6\\.8\\.0\\-52\\.53\n"
-            "• old\\-tool: removed 1\\.0\n"
-            "• openssl: 3\\.0\\.2\\-1 → 3\\.0\\.2\\-2\n\n"
+            "• 2 packages upgraded, 1 installed, 1 removed\n\n"
             "*root@app2\\.example\\.com*\n"
             "• reboot at 2026\\-12\\-27 04:30 CET",
         )
 
-    def test_omits_the_reboot_line_when_none_is_scheduled(self):
-        message = prepare.format_message(
-            "owner/repo",
-            "upgrade",
-            "mainframe",
-            self.RUN_URL,
-            [{"host": "root@host", "packages": [{"name": "curl", "before": "1", "after": "2"}], "reboot_at": None}],
+    def test_uses_the_singular_and_leaves_out_empty_categories(self):
+        message = self.format(
+            [{"host": "root@host", "os": "ubuntu", "packages": [{"name": "curl", "before": None, "after": "2"}], "reboot_at": None}]
         )
 
         self.assertNotIn("reboot", message)
-        self.assertTrue(message.endswith("*root@host*\n• curl: 1 → 2"))
+        self.assertTrue(message.endswith("*root@host*\n• 1 package installed"))
+
+    def test_summarizes_hundreds_of_packages_in_one_line(self):
+        packages = [{"name": f"package-{index}", "before": "1.0", "after": "2.0"} for index in range(400)]
+        message = self.format([{"host": "root@host", "os": "ubuntu", "packages": packages, "reboot_at": "2026-12-27 03:30 CET"}])
+
+        self.assertTrue(message.endswith("*root@host*\n• reboot at 2026\\-12\\-27 03:30 CET\n• 400 packages upgraded"))
+        self.assertNotIn("package-", message)
+
+    def test_lists_router_versions_instead_of_a_count(self):
+        message = self.format(
+            [
+                {
+                    "host": "admin@router",
+                    "os": "routeros",
+                    "packages": [{"name": "routeros", "before": "7.16.1", "after": "7.16.2"}],
+                    "reboot_at": "2026-12-27 04:00 Europe/Berlin",
+                }
+            ]
+        )
+
+        self.assertTrue(message.endswith("*admin@router*\n• reboot at 2026\\-12\\-27 04:00 Europe/Berlin\n• routeros: 7\\.16\\.1 → 7\\.16\\.2"))
+
+    def test_counts_packages_when_os_is_not_given(self):
+        message = self.format([{"host": "root@host", "packages": [{"name": "curl", "before": "1", "after": "2"}], "reboot_at": None}])
+
+        self.assertTrue(message.endswith("• 1 package upgraded"))
 
     def test_rejects_a_package_without_any_version(self):
         with self.assertRaisesRegex(ValueError, "must set before, after, or both"):
-            prepare.format_message(
-                "owner/repo",
-                "upgrade",
-                "mainframe",
-                self.RUN_URL,
-                [{"host": "root@host", "packages": [{"name": "curl", "before": None, "after": None}]}],
-            )
+            self.format([{"host": "root@host", "packages": [{"name": "curl", "before": None, "after": None}]}])
 
-    def test_truncates_a_long_package_list_but_keeps_the_reboot(self):
-        packages = [{"name": f"package-{index}", "before": "1.0", "after": "2.0"} for index in range(400)]
-        message = prepare.format_message(
-            "owner/repo",
-            "upgrade",
-            "mainframe",
-            self.RUN_URL,
-            [{"host": "root@host", "packages": packages, "reboot_at": "2026-12-27 03:30 CET"}],
-        )
+    def test_truncates_many_hosts_but_keeps_every_reboot_line_first(self):
+        items = [
+            {"host": f"root@host-{index}", "os": "ubuntu", "packages": [{"name": "curl", "before": "1", "after": "2"}], "reboot_at": "2026-12-27 03:30 CET"}
+            for index in range(100)
+        ]
+        message = self.format(items)
 
         self.assertLessEqual(len(message), prepare.TELEGRAM_MESSAGE_LIMIT)
-        self.assertIn("• reboot at", message)
-        self.assertRegex(message, r"…and \d+ more lines$")
-
-    def test_keeps_the_reboot_of_every_host_when_the_first_has_many_packages(self):
-        packages = [{"name": f"package-{index}", "before": "1.0", "after": "2.0"} for index in range(150)]
-        message = prepare.format_message(
-            "owner/repo",
-            "upgrade",
-            "mainframe",
-            self.RUN_URL,
-            [
-                {"host": "root@app1", "packages": packages, "reboot_at": "2026-12-27 03:30 CET"},
-                {"host": "root@app2", "packages": [], "reboot_at": "2026-12-27 04:30 CET"},
-            ],
-        )
-
-        self.assertLessEqual(len(message), prepare.TELEGRAM_MESSAGE_LIMIT)
-        self.assertIn("*root@app2*\n• reboot at 2026\\-12\\-27 04:30 CET", message)
+        self.assertNotIn("package upgraded", message)
         self.assertRegex(message, r"…and \d+ more lines$")
 
     def test_reports_failed_hosts_in_the_header_and_first(self):
-        message = prepare.format_message(
-            "owner/repo",
-            "upgrade",
-            "mainframe",
-            self.RUN_URL,
-            [{"host": "root@app2", "packages": [{"name": "curl", "before": "1", "after": "2"}], "reboot_at": None}],
+        message = self.format(
+            [{"host": "root@app2", "os": "ubuntu", "packages": [{"name": "curl", "before": "1", "after": "2"}], "reboot_at": None}],
             failed_hosts=["admin@router"],
         )
 
@@ -300,11 +291,11 @@ class FormatUpgradeMessageTest(unittest.TestCase):
             "*admin@router*\n"
             "• upgrade failed, see the run\n\n"
             "*root@app2*\n"
-            "• curl: 1 → 2",
+            "• 1 package upgraded",
         )
 
     def test_reports_a_run_where_every_host_failed(self):
-        message = prepare.format_message("owner/repo", "upgrade", "mainframe", self.RUN_URL, [], failed_hosts=["root@app1"])
+        message = self.format([], failed_hosts=["root@app1"])
 
         self.assertIn(") failed • ", message)
         self.assertIn("*root@app1*\n• upgrade failed, see the run", message)
