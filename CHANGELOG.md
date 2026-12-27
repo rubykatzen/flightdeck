@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.12.0](https://github.com/rubykatzen/flightdeck/compare/v1.11.0...v1.12.0) (2026-12-27)
+
+
+### Features
+
+* **upgrade:** count packages in the notification instead of listing them ([#257](https://github.com/rubykatzen/flightdeck/issues/257)) ([e32b0f7](https://github.com/rubykatzen/flightdeck/commit/e32b0f7c1053652d84eebff2a3883bb545157849))
+
 ## [1.11.0](https://github.com/rubykatzen/flightdeck/compare/v1.10.0...v1.11.0) (2026-12-26)
 
 
