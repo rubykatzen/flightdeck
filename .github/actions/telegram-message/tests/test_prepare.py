@@ -25,7 +25,7 @@ class FormatMessageTest(unittest.TestCase):
         self.assertEqual(
             message,
             "*dupmachine/flightdeck* • "
-            "[deploy](https://github.com/dupmachine/flightdeck/actions/runs/123) completed • "
+            "[Deploy](https://github.com/dupmachine/flightdeck/actions/runs/123) completed • "
             "*mainframe*",
         )
 
@@ -45,7 +45,7 @@ class FormatMessageTest(unittest.TestCase):
         self.assertEqual(
             message,
             "*dupmachine/flightdeck* • "
-            "[renovate](https://github.com/dupmachine/flightdeck/actions/runs/123) completed • "
+            "[Renovate](https://github.com/dupmachine/flightdeck/actions/runs/123) completed • "
             "*hawkeye*\n"
             "*root@100\\.75\\.50\\.2*\n"
             "• gatus\n"
@@ -65,7 +65,7 @@ class FormatMessageTest(unittest.TestCase):
 
         self.assertEqual(
             message,
-            "*owner/repo\\_test* • [deploy\\-now](https://example.com/run/1\\)) completed • "
+            "*owner/repo\\_test* • [Deploy\\-now](https://example.com/run/1\\)) completed • "
             "*prod\\.main*\n*root@host\\.example*\n• api\\_v2",
         )
 
@@ -222,7 +222,7 @@ class FormatUpgradeMessageTest(unittest.TestCase):
 
         self.assertEqual(
             message,
-            "*owner/repo* • [upgrade](https://github.com/owner/repo/actions/runs/1) completed • *mainframe*\n"
+            "*owner/repo* • [Upgrade](https://github.com/owner/repo/actions/runs/1) completed • *mainframe*\n"
             "*root@app1\\.example\\.com*\n"
             "• reboot at 2026\\-12\\-27 03:30 CET\n"
             "• 2 packages upgraded, 1 installed, 1 removed\n\n"
@@ -287,7 +287,7 @@ class FormatUpgradeMessageTest(unittest.TestCase):
 
         self.assertEqual(
             message,
-            "*owner/repo* • [upgrade](https://github.com/owner/repo/actions/runs/1) failed • *mainframe*\n"
+            "*owner/repo* • [Upgrade](https://github.com/owner/repo/actions/runs/1) failed • *mainframe*\n"
             "*admin@router*\n"
             "• upgrade failed, see the run\n\n"
             "*root@app2*\n"

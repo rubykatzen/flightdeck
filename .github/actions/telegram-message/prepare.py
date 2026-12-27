@@ -228,7 +228,7 @@ def format_message(repository, operation, target, run_url, items=None, failed_ho
         noun = "services"
     header = (
         f"*{escape_markdown(repository)}* • "
-        f"[{escape_markdown(operation)}]({escape_link_url(run_url)}) {outcome} • "
+        f"[{escape_markdown(operation[0].upper() + operation[1:])}]({escape_link_url(run_url)}) {outcome} • "
         f"*{escape_markdown(target)}*"
     )
     if not entries:
