@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.12.1](https://github.com/rubykatzen/flightdeck/compare/v1.12.0...v1.12.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **telegram-message:** capitalize the operation name in notifications ([#259](https://github.com/rubykatzen/flightdeck/issues/259)) ([6ec0d1f](https://github.com/rubykatzen/flightdeck/commit/6ec0d1f88902ada57f79f695bf10ac54077625e0))
+
 ## [1.12.0](https://github.com/rubykatzen/flightdeck/compare/v1.11.0...v1.12.0) (2026-12-27)
 
 
