@@ -1,0 +1,29 @@
+name: Test
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the unit tests of every action
+        shell: bash
+        run: |
+          failed=()
+          for tests in .github/actions/*/tests; do
+            action="$(dirname "$tests")"
+            echo "::group::$action"
+            if [ -f "$action/requirements.txt" ]; then
+              python3 -m pip install --disable-pip-version-check --quiet --requirement "$action/requirements.txt"
+            fi
+            if ! (cd "$action" && python3 -m unittest discover -s tests -v); then
+              failed+=("$action")
+            fi
+            echo "::endgroup::"
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::unit tests failed in ${failed[*]}"
+            exit 1
+          fi
