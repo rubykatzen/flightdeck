@@ -164,6 +164,26 @@ class LoadTargetsMatrixTest(unittest.TestCase):
         with self.assertRaisesRegex(load_targets_matrix.ManifestError, "must set reboot_at"):
             load_targets_matrix.build_matrix(self.directory)
 
+    def test_accepts_reboot_at_with_an_iana_time_zone(self):
+        self._write_hosts("hosts:\n  - address: root@host\n    os: ubuntu\n    reboot_at: \"05:00 Europe/Berlin\"\n")
+        matrix = load_targets_matrix.build_matrix(self.directory)
+        item = next(item for item in matrix["include"] if item["name"] == "heimdall")
+        self.assertEqual(item["hosts"][0]["reboot_at"], "05:00 Europe/Berlin")
+
+    def test_rejects_an_unknown_time_zone(self):
+        for zone in ("Mars/Base", "+01:00", "europe/berlin", "../etc/passwd"):
+            with self.subTest(zone=zone):
+                self._write_hosts(f"hosts:\n  - address: root@host\n    os: ubuntu\n    reboot_at: \"05:00 {zone}\"\n")
+                with self.assertRaisesRegex(load_targets_matrix.ManifestError, "unknown time zone"):
+                    load_targets_matrix.build_matrix(self.directory)
+
+    def test_rejects_a_malformed_reboot_at_with_a_zone(self):
+        for value in ("5:00 Europe/Berlin", "05:00  Europe/Berlin", "05:00 Europe/Berlin extra", "Europe/Berlin 05:00"):
+            with self.subTest(value=value):
+                self._write_hosts(f"hosts:\n  - address: root@host\n    os: ubuntu\n    reboot_at: \"{value}\"\n")
+                with self.assertRaisesRegex(load_targets_matrix.ManifestError, "must set reboot_at"):
+                    load_targets_matrix.build_matrix(self.directory)
+
     def test_rejects_reboot_at_without_os(self):
         self._write_hosts("hosts:\n  - address: root@host\n    reboot_at: \"03:30\"\n")
         with self.assertRaisesRegex(load_targets_matrix.ManifestError, "reboot_at without os"):

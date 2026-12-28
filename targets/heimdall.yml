@@ -13,6 +13,6 @@ apps:
 hosts:
   - address: root@100.75.53.13
     os: ubuntu
-    reboot_at: "04:00"
+    reboot_at: "04:00 Europe/Berlin"
 ssh_private_key_secret: DEPLOY_SSH_PRIVATE_KEY
 sops_age_key_secret: HEIMDALL_AGE_PRIVATE_KEY

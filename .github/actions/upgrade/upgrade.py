@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Upgrade: bring the operating system of each opted-in host in one target
 up to date and, when the host needs a reboot afterwards, schedule it for
-that host's own `reboot_at` local time. Sibling to deploy.py and
+that host's `reboot_at` time. Sibling to deploy.py and
 renovate.py, but it never touches apps, releases, or vaults.
 
 A host opts in by being an object with `os` and `reboot_at` in the target
 manifest's `hosts` list; a plain `user@host` string (or an object without
-`os`) is skipped. `os` is `ubuntu` or `routeros`. An optional `via` names
+`os`) is skipped. `os` is `ubuntu` or `routeros`. `reboot_at` is `HH:MM`
+on the host's own clock, or `HH:MM Area/City` in that IANA time zone,
+whatever the host's own zone is. An optional `via` names
 an SSH jump host for devices the runner cannot reach directly.
 
 Installing and rebooting are deliberately separate: GitHub does not
@@ -45,9 +47,10 @@ import os
 import shlex
 import sys
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from datetime import time as clock_time
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import paramiko
 import yaml
@@ -89,14 +92,45 @@ ROUTEROS_REBOOT = f"{ROUTEROS_SELF_REMOVE}; /system reboot"
 ROUTEROS_FIRMWARE_REBOOT = f"{ROUTEROS_SELF_REMOVE}; /system routerboard upgrade; :delay 10s; /system reboot"
 ROUTEROS_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
-SCHEDULED_REBOOT = (
-    "usec=$(sed -n 's/^USEC=//p' /run/systemd/shutdown/scheduled) && "
-    "date -d \"@$((usec / 1000000))\" '+%Y-%m-%d %H:%M %Z'"
-)
+SCHEDULED_USEC = "sed -n 's/^USEC=//p' /run/systemd/shutdown/scheduled"
+SCHEDULED_REBOOT = f"usec=$({SCHEDULED_USEC}) && date -d \"@$((usec / 1000000))\" '+%Y-%m-%d %H:%M %Z'"
 
 
 class UpgradeError(Exception):
     pass
+
+
+def utc_now():
+    return datetime.now(UTC)
+
+
+def parse_reboot_at(reboot_at):
+    """`HH:MM` on the host's own clock, or `HH:MM Area/City` in that IANA
+    time zone. Returns the time of day and the zone, or None for host
+    time. load-targets-matrix already validated the format and zone."""
+    clock, _, zone = reboot_at.partition(" ")
+    return clock_time.fromisoformat(clock), ZoneInfo(zone) if zone else None
+
+
+def next_reboot(now, at):
+    """The next `at` after `now`, in `now`'s zone (or naive, on a host's own
+    clock). With a zone, a time that a daylight saving change skips moves
+    forward by the gap, and a repeated one takes its first occurrence."""
+    day = now.date()
+    while True:
+        when = datetime.combine(day, at, tzinfo=now.tzinfo)
+        if when.tzinfo is None:
+            if when > now:
+                return when
+        else:
+            when = when.astimezone(UTC).astimezone(now.tzinfo)
+            if when.astimezone(UTC) > now.astimezone(UTC):
+                return when
+        day += timedelta(days=1)
+
+
+def format_reboot(when, zone):
+    return f"{when:%Y-%m-%d %H:%M} {zone.key}"
 
 
 def host_address(host):
@@ -186,16 +220,38 @@ def wait_for_status(host, status, timeout=UPGRADE_TIMEOUT, interval=POLL_INTERVA
 
 
 def schedule_reboot(connection, reboot_at):
-    """Schedule a reboot at the next `reboot_at` on the host's own clock,
-    if the host needs one. Re-scheduling replaces an earlier pending
-    reboot rather than adding a second one. Returns the scheduled local
-    time as text, or None when no reboot is needed."""
+    """Schedule a reboot at the next `reboot_at`, if the host needs one.
+    Re-scheduling replaces an earlier pending reboot rather than adding a
+    second one. Returns the scheduled time as text, or None when no reboot
+    is needed.
+
+    `shutdown -r HH:MM` only takes the host's own clock, which is ambiguous
+    while the host's clock is changing for daylight saving time. A
+    `reboot_at` with a zone is therefore turned into an absolute moment
+    and passed to `systemctl reboot --when=@<epoch>` (systemd 254 or
+    later), which `shutdown -c` still cancels."""
     needed = connection.run("test -e /var/run/reboot-required && echo yes || true", hide=True).stdout.strip()
     if needed != "yes":
         return None
-    connection.run(f"shutdown -r {shlex.quote(reboot_at)} 'flightdeck upgrade'", hide=True)
-    scheduled = connection.run(SCHEDULED_REBOOT, hide=True, warn=True).stdout.strip()
-    return scheduled or f"{reboot_at} host time"
+    at, zone = parse_reboot_at(reboot_at)
+    if zone is None:
+        connection.run(f"shutdown -r {at:%H:%M} 'flightdeck upgrade'", hide=True)
+        scheduled = connection.run(SCHEDULED_REBOOT, hide=True, warn=True).stdout.strip()
+        return scheduled or f"{at:%H:%M} host time"
+
+    when = next_reboot(utc_now().astimezone(zone), at)
+    result = connection.run(
+        f"systemctl reboot --when=@{int(when.timestamp())} --message='flightdeck upgrade'", hide=True, warn=True
+    )
+    if result.exited != 0:
+        raise UpgradeError(
+            f"could not schedule the reboot for {format_reboot(when, zone)}; a reboot_at with a time zone needs "
+            f"systemd 254 or later (Ubuntu 24.04): {result.stderr.strip()}"
+        )
+    usec = connection.run(SCHEDULED_USEC, hide=True, warn=True).stdout.strip()
+    if usec.isdigit():
+        when = datetime.fromtimestamp(int(usec) / 1_000_000, zone)
+    return format_reboot(when, zone)
 
 
 def cancel_reboot(connection):
@@ -278,12 +334,6 @@ def format_routeros_date(day, iso):
     return f"{ROUTEROS_MONTHS[day.month - 1]}/{day.day:02d}/{day.year}"
 
 
-def next_reboot(now, reboot_at):
-    hour, minute = (int(part) for part in reboot_at.split(":"))
-    when = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    return when if when > now else when + timedelta(days=1)
-
-
 def remove_routeros_scheduler(connection):
     connection.run(f'/system scheduler remove [find name="{ROUTEROS_SCHEDULER}"]', hide=True)
 
@@ -300,25 +350,56 @@ def routerboard_firmware(connection):
     )
 
 
+def is_ambiguous(local):
+    """Whether this wall-clock time occurs twice in its zone, as during the
+    hour repeated when daylight saving time ends."""
+    return local.replace(fold=0).utcoffset() != local.replace(fold=1).utcoffset()
+
+
+def routeros_zone(connection, time_zone):
+    """The router's own time zone: its IANA `time-zone-name`, or, when that
+    is `manual`, the fixed `gmt-offset`, which RouterOS reports in seconds."""
+    try:
+        return ZoneInfo(time_zone)
+    except (ZoneInfoNotFoundError, ValueError):
+        offset = int(routeros_get(connection, "/system clock get gmt-offset"))
+        return timezone(timedelta(seconds=offset))
+
+
 def schedule_routeros_reboot(connection, reboot_at, on_event=ROUTEROS_REBOOT):
     """Replace any earlier flightdeck reboot with a one-shot scheduler entry
-    at the next `reboot_at` on the router's own clock that runs `on_event`.
-    Returns the scheduled local time as text."""
+    at the next `reboot_at` that runs `on_event`. The entry is written in
+    the router's own date and time, so a `reboot_at` with a zone is
+    converted into the router's zone first, date included. Returns the
+    scheduled time as text."""
+    at, zone = parse_reboot_at(reboot_at)
     now, iso = parse_routeros_clock(
         routeros_get(connection, "/system clock get date"),
         routeros_get(connection, "/system clock get time"),
     )
     time_zone = routeros_get(connection, "/system clock get time-zone-name")
-    when = next_reboot(now, reboot_at)
+    if zone is None:
+        when = next_reboot(now, at)
+        scheduled = f"{when:%Y-%m-%d %H:%M} {time_zone}"
+    else:
+        target = next_reboot(utc_now().astimezone(zone), at)
+        local = target.astimezone(routeros_zone(connection, time_zone))
+        if is_ambiguous(local):
+            raise UpgradeError(
+                f"the reboot at {format_reboot(target, zone)} falls on {local:%Y-%m-%d %H:%M}, which the router's clock "
+                f"shows twice that night ({time_zone}); its scheduler cannot tell them apart, so no reboot was scheduled"
+            )
+        when = local.replace(tzinfo=None)
+        scheduled = format_reboot(target, zone)
     start_date = format_routeros_date(when.date(), iso)
     remove_routeros_scheduler(connection)
     output = connection.run(
         f"/system scheduler add name={ROUTEROS_SCHEDULER} start-date={start_date} "
-        f'start-time={reboot_at}:00 interval=0 on-event="{on_event}" comment="flightdeck upgrade"',
+        f'start-time={when:%H:%M}:00 interval=0 on-event="{on_event}" comment="flightdeck upgrade"',
         hide=True,
     ).stdout.strip()
     verify_routeros_scheduler(connection, start_date, on_event, output)
-    return f"{when.date().isoformat()} {reboot_at} {time_zone}"
+    return scheduled
 
 
 def verify_routeros_scheduler(connection, start_date, on_event, add_output):

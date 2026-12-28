@@ -448,7 +448,7 @@ jobs:
 
 ### `upgrade`
 
-Upgrades the operating system of each opted-in host of a target (Ubuntu or MikroTik RouterOS) and, when a host needs a reboot afterwards, schedules it for that host's own `reboot_at` local time. Sibling to [`renovate`](#renovate), same checkout-free shape, but it never touches apps, releases, or vaults. See the [action's README](.github/actions/upgrade/README.md) for the full behaviour.
+Upgrades the operating system of each opted-in host of a target (Ubuntu or MikroTik RouterOS) and, when a host needs a reboot afterwards, schedules it for that host's `reboot_at` time. Sibling to [`renovate`](#renovate), same checkout-free shape, but it never touches apps, releases, or vaults. See the [action's README](.github/actions/upgrade/README.md) for the full behaviour.
 
 A host opts in by being an object with `os` and `reboot_at`; plain strings are skipped, so upgrading is opt-in:
 
@@ -456,8 +456,11 @@ A host opts in by being an object with `os` and `reboot_at`; plain strings are s
 hosts:
   - address: root@app1.example.com
     os: ubuntu
-    reboot_at: "03:30"                            # host local time, quoted
-  - deploy@app2.example.com                       # deploy and renovate only
+    reboot_at: "03:30"                            # the host's own clock, quoted
+  - address: root@app2.example.com
+    os: ubuntu
+    reboot_at: "05:00 Europe/Berlin"              # in that IANA time zone
+  - deploy@app3.example.com                       # deploy and renovate only
 ```
 
 A separate target can hold devices that only get upgraded, reached through a jump host:

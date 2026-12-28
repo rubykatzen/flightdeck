@@ -4,12 +4,14 @@ import json
 import os
 import re
 import sys
+from functools import cache
 from pathlib import Path
+from zoneinfo import available_timezones
 
 import yaml
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-REBOOT_AT_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+REBOOT_AT_RE = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9](?: (?P<zone>\S+))?$")
 HOST_FIELDS = ("address", "os", "reboot_at", "via")
 SUPPORTED_OS = ("ubuntu", "routeros")
 APP_FIELDS = ("app_refs", "apps", "sops_age_key_secret")
@@ -71,8 +73,25 @@ def validate_host(name, index, host):
     if host["os"] not in SUPPORTED_OS:
         raise ManifestError(f"{label} os must be one of: {', '.join(SUPPORTED_OS)}")
     reboot_at = host.get("reboot_at")
-    if not isinstance(reboot_at, str) or not REBOOT_AT_RE.fullmatch(reboot_at):
-        raise ManifestError(f'{label} must set reboot_at to a quoted "HH:MM" string')
+    match = REBOOT_AT_RE.fullmatch(reboot_at) if isinstance(reboot_at, str) else None
+    if not match:
+        raise ManifestError(f'{label} must set reboot_at to a quoted "HH:MM" or "HH:MM Area/City" string')
+    if match["zone"]:
+        validate_time_zone(label, match["zone"])
+
+
+@cache
+def known_time_zones():
+    return available_timezones()
+
+
+def validate_time_zone(label, zone):
+    """Only IANA names such as Europe/Berlin: a fixed offset would not
+    follow daylight saving time. Checked against the list of known names
+    rather than by loading the zone, since a case-insensitive filesystem
+    (macOS) would otherwise accept europe/berlin."""
+    if zone not in known_time_zones():
+        raise ManifestError(f"{label} reboot_at has unknown time zone {zone!r}, expected an IANA name such as Europe/Berlin")
 
 
 def host_os(host):
