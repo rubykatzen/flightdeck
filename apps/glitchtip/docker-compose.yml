@@ -3,10 +3,11 @@ include:
   - ../postgres-18.yml
   - ../redis-8.yml
 x-image: &image glitchtip/glitchtip
+x-user: &user "${PUID:-5000}:${PGID:-5000}"
 x-flightdeck:
   data_dir:
     chown:
-      uploads: "5000:5000"
+      uploads: *user
 x-vault-env: &vault-env
   DATABASE_URL: postgresql://postgres:${DATABASE_PASSWORD}@postgres:5432/${APP_NAME}
   SECRET_KEY: ${SESSION_KEY}
@@ -28,6 +29,7 @@ services:
     labels:
       - "traefik.http.services.${APP_NAME}.loadbalancer.server.port=8000"
     command: ["sh", "-c", "./bin/run-migrate.sh && ./bin/start.sh"]
+    user: *user
     environment:
       <<: [*vault-env, *internal-env]
     volumes:
@@ -41,6 +43,7 @@ services:
       file: ../common.yml
       service: side
     command: ["./bin/run-celery-with-beat.sh"]
+    user: *user
     environment:
       <<: [*vault-env, *internal-env]
     volumes:

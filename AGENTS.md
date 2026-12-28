@@ -161,6 +161,26 @@ The key is a path relative to `DATA_DIR`, the value is a numeric `uid:gid`. `.gi
 
 Compose silently drops `x-` sections of files loaded through `include:`, so `x-flightdeck` works only in the app's own compose file, not in a shared template such as `postgres-18.yml`. Forgetting the section is not detected: the container may pass its healthcheck and fail only when it saves data.
 
+### Container User
+
+An app that uses `data_dir.chown` also sets `user:` explicitly, even when it repeats the default of the image, so that the compose file shows who writes to the data. Both values come from one `x-user` anchor:
+
+```yaml
+x-user: &user "${PUID:-5000}:${PGID:-5000}"
+x-flightdeck:
+  data_dir:
+    chown:
+      uploads: *user
+services:
+  app:
+    user: *user
+```
+
+- **The variables are always `PUID` and `PGID`**, in vaults and in compose files. `UID` and `GID` are reserved by the shell, and `env_file` passes every variable of the app into the container, where some images read `UID`/`GID` as their own settings.
+- **The default is the numeric user of the image**, so a target sets `PUID`/`PGID` only to use another one.
+- **Use a fixed `uid:gid` instead when the image works only as its own user**, for example because its files are readable by that user alone (`twofauth`). A shared `PUID` would stop such an app from starting.
+- **Do not set `user:` for an image that starts as root and switches to `PUID`/`PGID` itself.** Pass the variables in its environment instead.
+
 ### App-specific vs. shared variables
 
 Inside a `docker-compose.yml`/`*.tpl` file, variable names are always bare - never prefixed with the app's own name. Each app already has its own compose file and its own generated `.env`, so an app-name prefix inside it would disambiguate nothing; `${PUBLIC_KEY}` in `apps/beszel-agent/docker-compose.yml` and `${DOMAIN}` shared across a dozen apps look exactly the same from inside the file, because the file is already scoped to one app.
