@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.14.0](https://github.com/rubykatzen/flightdeck/compare/v1.13.0...v1.14.0) (2026-12-28)
+
+
+### Features
+
+* **apps:** set the user and data owner of twofauth and glitchtip ([#268](https://github.com/rubykatzen/flightdeck/issues/268)) ([46da013](https://github.com/rubykatzen/flightdeck/commit/46da013c2999ea10974db634521da5c4d312b1fe))
+* **deploy:** set owners of data paths declared in x-flightdeck ([#266](https://github.com/rubykatzen/flightdeck/issues/266)) ([0cf7440](https://github.com/rubykatzen/flightdeck/commit/0cf7440a3853600480684a3e2c0be2bde6625b8c))
+
 ## [1.13.0](https://github.com/rubykatzen/flightdeck/compare/v1.12.1...v1.13.0) (2026-12-28)
 
 
