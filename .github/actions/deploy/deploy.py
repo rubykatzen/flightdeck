@@ -30,6 +30,7 @@ import paramiko
 import yaml
 from collisions import check_env_collisions
 from fabric import Connection
+from owners import apply_owners, load_owners
 from render import render_template
 from resolve import download_ref
 from vault import decrypt_env, parse_dotenv
@@ -236,15 +237,23 @@ def deploy_to_host(host, archive_path, apps, networks, config, release_name):
             env_path = f"{release_path}/apps/{app}/.env"
             connection.run(f"echo {shlex.quote(f'DATA_DIR={data_dir}')} >> {shlex.quote(env_path)}", hide=True)
 
+        # Validated before anything running is touched, so that a bad section
+        # leaves the current release alone.
+        app_owners = {
+            app: load_owners(connection, app, f"{release_path}/apps/{app}", f"{base_path}/apps-data/{app}")
+            for app in apps
+        }
+
         stop_removed_apps(connection, current_path, apps)
         connection.run(f"ln -sfn {shlex.quote(release_path)} {shlex.quote(current_path)}", hide=True)
 
         pull_env = f"DOCKER_CONFIG={shlex.quote(docker_config)} " if docker_config else ""
         for app in apps:
             compose_dir = f"{current_path}/apps/{app}"
-            connection.run(
-                f"cd {shlex.quote(compose_dir)} && {pull_env}docker compose pull && docker compose up -d --remove-orphans"
-            )
+            connection.run(f"cd {shlex.quote(compose_dir)} && {pull_env}docker compose pull")
+            project, owners = app_owners[app]
+            apply_owners(connection, app, project, f"{base_path}/apps-data/{app}", owners)
+            connection.run(f"cd {shlex.quote(compose_dir)} && docker compose up -d --remove-orphans")
     finally:
         if docker_config:
             connection.run(f"rm -rf {shlex.quote(docker_config)}", hide=True)
