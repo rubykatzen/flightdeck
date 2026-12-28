@@ -1,5 +1,9 @@
 include:
   - ../networks.yml
+x-flightdeck:
+  data_dir:
+    chown:
+      2fauth: "1000:1000"
 x-vault-env: &vault-env
   SITE_OWNER: ${ADMIN_MAIL}
   APP_KEY: ${ENCRYPTION_KEY}

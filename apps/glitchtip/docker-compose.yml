@@ -3,6 +3,10 @@ include:
   - ../postgres-18.yml
   - ../redis-8.yml
 x-image: &image glitchtip/glitchtip
+x-flightdeck:
+  data_dir:
+    chown:
+      uploads: "5000:5000"
 x-vault-env: &vault-env
   DATABASE_URL: postgresql://postgres:${DATABASE_PASSWORD}@postgres:5432/${APP_NAME}
   SECRET_KEY: ${SESSION_KEY}
