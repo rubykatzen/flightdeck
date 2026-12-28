@@ -51,8 +51,8 @@ class FakeConnection:
         self.status = status
         self.reboot_required = reboot_required
         self.scheduled = "2026-12-27 03:30 CET\n"
-        self.host_zone = upgrade.UTC
         self.usec = ""
+        self.systemctl_error = None
 
     def run(self, command, hide=False, in_stream=None, warn=False):
         self.commands.append(command)
@@ -68,9 +68,10 @@ class FakeConnection:
             return SimpleNamespace(stdout="" if self.status is None else f"{self.status}\n")
         if command.startswith("test -e /var/run/reboot-required"):
             return SimpleNamespace(stdout="yes\n" if self.reboot_required else "")
-        if command.startswith("date -d @"):
-            epoch = int(command.split("@")[1].split()[0])
-            return SimpleNamespace(stdout=f"{upgrade.datetime.fromtimestamp(epoch, self.host_zone):%H:%M}\n")
+        if command.startswith("systemctl reboot --when="):
+            if self.systemctl_error:
+                return SimpleNamespace(stdout="", stderr=self.systemctl_error, exited=1)
+            return SimpleNamespace(stdout="", stderr="", exited=0)
         if command == upgrade.SCHEDULED_USEC:
             return SimpleNamespace(stdout=self.usec)
         if command == upgrade.SCHEDULED_REBOOT:
@@ -189,23 +190,37 @@ class ScheduleRebootTest(unittest.TestCase):
         self.assertEqual(upgrade.schedule_reboot(fake, "03:30"), "2026-12-27 03:30 CET")
         self.assertIn("shutdown -r 03:30 'flightdeck upgrade'", fake.commands)
 
-    def test_converts_a_zoned_reboot_at_into_the_host_clock(self):
+    def test_schedules_a_zoned_reboot_at_as_an_absolute_moment(self):
         fake = FakeConnection(reboot_required=True)
         fake.usec = f"{int(utc(2026, 12, 28, 4, 0).timestamp()) * 1_000_000}\n"
         with patch.object(upgrade, "utc_now", return_value=utc(2026, 12, 27, 20, 0)):
             scheduled = upgrade.schedule_reboot(fake, "05:00 Europe/Berlin")
 
-        self.assertIn("shutdown -r 04:00 'flightdeck upgrade'", fake.commands)
+        epoch = int(utc(2026, 12, 28, 4, 0).timestamp())
+        self.assertIn(f"systemctl reboot --when=@{epoch} --message='flightdeck upgrade'", fake.commands)
+        self.assertFalse(any(command.startswith("shutdown -r") for command in fake.commands))
         self.assertEqual(scheduled, "2026-12-28 05:00 Europe/Berlin")
 
-    def test_converts_for_a_host_in_another_zone(self):
+    def test_keeps_the_moment_while_the_hosts_clock_falls_back(self):
+        # 00:45 UTC on 2027-10-31 is 02:45 CEST in Berlin; 01:30 UTC is 45 minutes
+        # later but reads 02:30 CET, which a host-clock `shutdown -r 02:30` would
+        # take for tomorrow.
         fake = FakeConnection(reboot_required=True)
-        fake.host_zone = ZoneInfo("America/New_York")
-        with patch.object(upgrade, "utc_now", return_value=utc(2026, 12, 27, 20, 0)):
-            scheduled = upgrade.schedule_reboot(fake, "05:00 Europe/Berlin")
+        with patch.object(upgrade, "utc_now", return_value=utc(2027, 10, 31, 0, 45)):
+            scheduled = upgrade.schedule_reboot(fake, "01:30 UTC")
 
-        self.assertIn("shutdown -r 23:00 'flightdeck upgrade'", fake.commands)
-        self.assertEqual(scheduled, "2026-12-28 05:00 Europe/Berlin")
+        epoch = int(utc(2027, 10, 31, 1, 30).timestamp())
+        self.assertIn(f"systemctl reboot --when=@{epoch} --message='flightdeck upgrade'", fake.commands)
+        self.assertEqual(scheduled, "2027-10-31 01:30 UTC")
+
+    def test_explains_that_a_zoned_reboot_at_needs_a_recent_systemd(self):
+        fake = FakeConnection(reboot_required=True)
+        fake.systemctl_error = "systemctl: unrecognized option '--when=@1798430400'"
+        with (
+            patch.object(upgrade, "utc_now", return_value=utc(2026, 12, 27, 20, 0)),
+            self.assertRaisesRegex(upgrade.UpgradeError, "needs systemd 254 or later(.|\n)*unrecognized option"),
+        ):
+            upgrade.schedule_reboot(fake, "05:00 Europe/Berlin")
 
     def test_falls_back_to_reboot_at_when_the_scheduled_time_cannot_be_read(self):
         fake = FakeConnection(reboot_required=True)
@@ -454,6 +469,22 @@ class UpgradeRouterOSTest(unittest.TestCase):
 
         self.assertEqual(result["reboot_at"], "2026-12-28 04:00 Europe/Berlin")
         self.assertEqual((router.scheduler["start-date"], router.scheduler["start-time"]), ("2026-12-27", "22:00:00"))
+
+    def test_refuses_a_time_the_routers_clock_shows_twice(self):
+        # 00:30 and 01:30 UTC on 2027-10-31 both read 02:30 in Berlin.
+        for reboot_at in ("00:30 UTC", "01:30 UTC"):
+            with self.subTest(reboot_at=reboot_at):
+                router = FakeRouter(statuses=["New version is available", "Downloaded, please reboot router to upgrade it"])
+                with self.assertRaisesRegex(upgrade.UpgradeError, "shows twice"):
+                    self._schedule_zoned(router, reboot_at, utc(2027, 10, 30, 12, 0))
+                self.assertFalse(any(command.startswith("/system scheduler") for command in router.commands))
+
+    def test_schedules_the_hour_after_the_routers_clock_falls_back(self):
+        router = FakeRouter(statuses=["New version is available", "Downloaded, please reboot router to upgrade it"])
+        result = self._schedule_zoned(router, "02:30 UTC", utc(2027, 10, 30, 12, 0))
+
+        self.assertEqual(result["reboot_at"], "2027-10-31 02:30 UTC")
+        self.assertEqual((router.scheduler["start-date"], router.scheduler["start-time"]), ("2027-10-31", "03:30:00"))
 
     def test_does_nothing_but_clean_up_when_already_up_to_date(self):
         router = FakeRouter(latest="7.16.1", statuses=["System is already up to date"])

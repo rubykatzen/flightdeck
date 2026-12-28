@@ -4,8 +4,9 @@ import json
 import os
 import re
 import sys
+from functools import cache
 from pathlib import Path
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import available_timezones
 
 import yaml
 
@@ -79,13 +80,18 @@ def validate_host(name, index, host):
         validate_time_zone(label, match["zone"])
 
 
+@cache
+def known_time_zones():
+    return available_timezones()
+
+
 def validate_time_zone(label, zone):
     """Only IANA names such as Europe/Berlin: a fixed offset would not
-    follow daylight saving time."""
-    try:
-        ZoneInfo(zone)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise ManifestError(f"{label} reboot_at has unknown time zone {zone!r}, expected an IANA name such as Europe/Berlin") from None
+    follow daylight saving time. Checked against the list of known names
+    rather than by loading the zone, since a case-insensitive filesystem
+    (macOS) would otherwise accept europe/berlin."""
+    if zone not in known_time_zones():
+        raise ManifestError(f"{label} reboot_at has unknown time zone {zone!r}, expected an IANA name such as Europe/Berlin")
 
 
 def host_os(host):

@@ -225,9 +225,11 @@ def schedule_reboot(connection, reboot_at):
     second one. Returns the scheduled time as text, or None when no reboot
     is needed.
 
-    `shutdown -r HH:MM` only takes the host's own clock, so a `reboot_at`
-    with a zone is turned into a moment first, and the host's `date`
-    converts that moment into its own clock time."""
+    `shutdown -r HH:MM` only takes the host's own clock, which is ambiguous
+    while the host's clock is changing for daylight saving time. A
+    `reboot_at` with a zone is therefore turned into an absolute moment
+    and passed to `systemctl reboot --when=@<epoch>` (systemd 254 or
+    later), which `shutdown -c` still cancels."""
     needed = connection.run("test -e /var/run/reboot-required && echo yes || true", hide=True).stdout.strip()
     if needed != "yes":
         return None
@@ -238,8 +240,14 @@ def schedule_reboot(connection, reboot_at):
         return scheduled or f"{at:%H:%M} host time"
 
     when = next_reboot(utc_now().astimezone(zone), at)
-    host_clock = connection.run(f"date -d @{int(when.timestamp())} +%H:%M", hide=True).stdout.strip()
-    connection.run(f"shutdown -r {shlex.quote(host_clock)} 'flightdeck upgrade'", hide=True)
+    result = connection.run(
+        f"systemctl reboot --when=@{int(when.timestamp())} --message='flightdeck upgrade'", hide=True, warn=True
+    )
+    if result.exited != 0:
+        raise UpgradeError(
+            f"could not schedule the reboot for {format_reboot(when, zone)}; a reboot_at with a time zone needs "
+            f"systemd 254 or later (Ubuntu 24.04): {result.stderr.strip()}"
+        )
     usec = connection.run(SCHEDULED_USEC, hide=True, warn=True).stdout.strip()
     if usec.isdigit():
         when = datetime.fromtimestamp(int(usec) / 1_000_000, zone)
@@ -342,6 +350,12 @@ def routerboard_firmware(connection):
     )
 
 
+def is_ambiguous(local):
+    """Whether this wall-clock time occurs twice in its zone, as during the
+    hour repeated when daylight saving time ends."""
+    return local.replace(fold=0).utcoffset() != local.replace(fold=1).utcoffset()
+
+
 def routeros_zone(connection, time_zone):
     """The router's own time zone: its IANA `time-zone-name`, or, when that
     is `manual`, the fixed `gmt-offset`, which RouterOS reports in seconds."""
@@ -369,7 +383,13 @@ def schedule_routeros_reboot(connection, reboot_at, on_event=ROUTEROS_REBOOT):
         scheduled = f"{when:%Y-%m-%d %H:%M} {time_zone}"
     else:
         target = next_reboot(utc_now().astimezone(zone), at)
-        when = target.astimezone(routeros_zone(connection, time_zone)).replace(tzinfo=None)
+        local = target.astimezone(routeros_zone(connection, time_zone))
+        if is_ambiguous(local):
+            raise UpgradeError(
+                f"the reboot at {format_reboot(target, zone)} falls on {local:%Y-%m-%d %H:%M}, which the router's clock "
+                f"shows twice that night ({time_zone}); its scheduler cannot tell them apart, so no reboot was scheduled"
+            )
+        when = local.replace(tzinfo=None)
         scheduled = format_reboot(target, zone)
     start_date = format_routeros_date(when.date(), iso)
     remove_routeros_scheduler(connection)
