@@ -403,13 +403,14 @@ class FakeConnection:
     opening a real SSH session, so deploy_to_host's command sequence can be
     verified without a local sshd."""
 
-    def __init__(self, host, previous_manifest=""):
+    def __init__(self, host, previous_manifest="", compose_config=None):
         self.host = host
         self.client = SimpleNamespace(set_missing_host_key_policy=lambda policy: None)
         self.commands = []
         self.uploads = []
         self.stdins = []
         self.previous_manifest = previous_manifest
+        self.compose_config = compose_config or {}
 
     def run(self, command, hide=False, in_stream=None):
         self.commands.append(command)
@@ -419,6 +420,10 @@ class FakeConnection:
             return SimpleNamespace(stdout="/home/deploy\n")
         if command == "mktemp -d":
             return SimpleNamespace(stdout="/tmp/fakeconfig\n")
+        if "docker compose config" in command:
+            return SimpleNamespace(stdout=json.dumps(self.compose_config))
+        if command.startswith("realpath -m"):
+            return SimpleNamespace(stdout="\n".join(command.split()[3:]) + "\n")
         if command.startswith("ls -1dt"):
             releases = "\n".join(f"/home/deploy/flightdeck/releases/rel{i}/" for i in range(7))
             return SimpleNamespace(stdout=releases + "\n")
@@ -509,8 +514,10 @@ class DeployToHostTest(unittest.TestCase):
             self.assertIn("apps/traefik/.env", joined)
             self.assertIn("apps/rybbit/.env", joined)
             self.assertIn("ln -sfn", joined)
-            self.assertIn("apps/rybbit && docker compose pull && docker compose up -d --remove-orphans", joined)
-            self.assertIn("apps/traefik && docker compose pull && docker compose up -d --remove-orphans", joined)
+            self.assertIn("apps/rybbit && docker compose pull", joined)
+            self.assertIn("apps/rybbit && docker compose up -d --remove-orphans", joined)
+            self.assertIn("apps/traefik && docker compose pull", joined)
+            self.assertIn("apps/traefik && docker compose up -d --remove-orphans", joined)
 
             prune_command = next(command for command in fake.commands if command.startswith("rm -rf") and "rel" in command)
             for stale in ("rel5", "rel6"):
@@ -627,6 +634,43 @@ class DeployToHostTest(unittest.TestCase):
 
             joined = "\n".join(fake.commands)
             self.assertNotIn("docker compose down", joined)
+
+    def _deploy_with_owners(self, owners):
+        fake = FakeConnection(
+            "deploy@host",
+            previous_manifest=json.dumps({"apps": ["gatus"]}),
+            compose_config={"name": "rybbit", "x-flightdeck": {"data_dir": {"chown": owners}}},
+        )
+        with patch.object(deploy, "Connection", return_value=fake), patch.dict(os.environ, {"GH_TOKEN": ""}):
+            try:
+                deploy.deploy_to_host(
+                    "deploy@host",
+                    "release.tar.gz",
+                    apps=["rybbit"],
+                    networks=[],
+                    config={"hosts": ["deploy@host"]},
+                    release_name="20260824T211714Z",
+                )
+            except sys.modules["owners"].OwnersError as error:
+                return fake.commands, error
+        return fake.commands, None
+
+    def test_changes_owners_between_pull_and_up(self):
+        commands, error = self._deploy_with_owners({"data": "1000:1000"})
+
+        self.assertIsNone(error)
+        steps = ["ln -sfn", "docker compose pull", "compose -p rybbit stop", "chown -h 1000:1000", "docker compose up"]
+        indexes = [next(i for i, command in enumerate(commands) if step in command) for step in steps]
+        self.assertEqual(indexes, sorted(indexes))
+        self.assertTrue(any(c.endswith("chown -h 1000:1000 -- /home/deploy/flightdeck/apps-data/rybbit/data") for c in commands))
+
+    def test_invalid_owners_fail_before_the_running_release_is_touched(self):
+        commands, error = self._deploy_with_owners({"data": "node"})
+
+        self.assertIsNotNone(error)
+        joined = "\n".join(commands)
+        for step in ("ln -sfn", "docker compose down", "docker compose pull", "chown", "stop"):
+            self.assertNotIn(step, joined)
 
 
 class MainTest(unittest.TestCase):

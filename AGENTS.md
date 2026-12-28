@@ -139,6 +139,28 @@ Compose files mount the rendered file by its plain relative path (`./codecov.yml
 
 When adding config for a new app: only reach for a template if the image has no env-var-driven config path at all - most well-behaved images do, and Traefik itself is a good example: its entire static configuration (entryPoints, providers, ACME resolvers, everything) is settable through `TRAEFIK_*` environment variables (see "Traefik Integration" below), so it needs no config template at all despite once having one.
 
+### Data Path Owners
+
+`deploy` creates `DATA_DIR` as the SSH user, and Docker creates missing bind mount sources inside it as root, so a container that runs as another user cannot write there. An app whose image does not fix this itself declares the owners in its own `docker-compose.yml`:
+
+```yaml
+x-flightdeck:
+  data_dir:
+    chown:
+      config: "1000:1000"
+      data: "${PUID}:${PGID}"
+```
+
+The key is a path relative to `DATA_DIR`, the value is a numeric `uid:gid`. `.github/actions/deploy/owners.py` implements it:
+
+- **`DATA_DIR` is the boundary**, because the deploy creates it. Absolute paths, `..`, `DATA_DIR` itself (`.`), and paths that go through a symbolic link below it are errors. Data elsewhere, such as a media library on another disk, keeps its owner and is prepared by hand.
+- **Invalid sections fail before the release is switched**, including unknown keys, owners that are not numeric or exceed the largest valid id, and paths below something that is not a directory. `:` is what `"${PUID}:${PGID}"` resolves to when the variables are missing.
+- **A missing path is created as a directory.** A single file can be listed too, but has to exist beforehand.
+- **An owner is changed only when the path itself does not match**, recursively, between `pull` and `up`. The whole app is stopped first, so there is downtime only then. If the change fails, the deploy fails and the app stays stopped until the next deploy or `renovate`. Redeploy before the nightly `renovate` runs: it does not check owners and would start the app on partly changed files. The path itself is changed last and only after all of its contents, so the next deploy repeats an incomplete change; plain `chown -R` would change it even after an error.
+- **The more specific path wins.** Parents are processed before nested paths, whatever their order in the file.
+
+Compose silently drops `x-` sections of files loaded through `include:`, so `x-flightdeck` works only in the app's own compose file, not in a shared template such as `postgres-18.yml`. Forgetting the section is not detected: the container may pass its healthcheck and fail only when it saves data.
+
 ### App-specific vs. shared variables
 
 Inside a `docker-compose.yml`/`*.tpl` file, variable names are always bare - never prefixed with the app's own name. Each app already has its own compose file and its own generated `.env`, so an app-name prefix inside it would disambiguate nothing; `${PUBLIC_KEY}` in `apps/beszel-agent/docker-compose.yml` and `${DOMAIN}` shared across a dozen apps look exactly the same from inside the file, because the file is already scoped to one app.
@@ -291,16 +313,22 @@ include:
 x-image: &image
   organization/app:1.0
 
-# 3. X-ENVIRONMENT (only if environment variables exist)
+# 3. X-FLIGHTDECK (only if data paths need an owner, see "Data Path Owners")
+x-flightdeck:
+  data_dir:
+    chown:
+      data: "1000:1000"
+
+# 4. X-ENVIRONMENT (only if environment variables exist)
 x-environment: &environment
   VAR1: ${VALUE1}
   DATABASE_URL: postgresql://postgres:${DATABASE_PASSWORD}@postgres:5432/${APP_NAME}
 
-# 4. X-VOLUMES (if multiple services share volumes)
+# 5. X-VOLUMES (if multiple services share volumes)
 x-volumes: &volumes
   - ${DATA_DIR}/data:/data
 
-# 5. SERVICES
+# 6. SERVICES
 services:
   # ... service definitions
 ```
@@ -357,7 +385,7 @@ services:
 ### Key ordering principles:
 
 1. **Include order**: networks.yml → database/cache templates (postgres/redis/mongodb/etc., pick a version) → others
-2. **X-fields order**: x-image → all `x-vault-*` anchors together → all `x-internal-*` anchors together → x-volumes (only if needed). Vault-sourced anchors are grouped first regardless of which compose field they target (e.g. `x-vault-env` then `x-vault-devices`, both before `x-internal-env`) - see "Vault-Sourced vs. Internal Environment" above
+2. **X-fields order**: x-image → x-flightdeck (preceded by an `x-user` anchor if the owner is shared with `user:`) → all `x-vault-*` anchors together → all `x-internal-*` anchors together → x-volumes (only if needed). Vault-sourced anchors are grouped first regardless of which compose field they target (e.g. `x-vault-env` then `x-vault-devices`, both before `x-internal-env`) - see "Vault-Sourced vs. Internal Environment" above
 3. **X-image for shared images** - if multiple services use the same image, use `x-image: &image`
 4. **X-volumes for shared volumes** - if 2+ volumes repeat across services, extract them to `x-volumes: &volumes` and merge with unique ones
 5. **Image before extends** - declare what image is used, then extend common config
@@ -414,9 +442,9 @@ GitHub Actions workflow (`.github/workflows/release.yml`) manages releases via [
 
 Deployment helpers live in this repository, entirely under `.github/actions/deploy/` (and `.github/actions/renovate/` for its narrower sibling), run only on the GitHub Actions runner - the target host never runs any of this:
 
-- `.github/actions/deploy/deploy.py` is the deploy entrypoint. It resolves and downloads every ref in `app_refs` (the app bundles, at least one required — flightdeck's own `apps/` catalog is just another entry, not implicit) and merges them into a release tree locally; for each app in the target's `apps` mapping, downloads its `env_refs` (still encrypted), decrypts them with the target's private SOPS age key, writes the plaintext into that app's `.env` in the release tree, and renders that app's `*.tpl` files in place with the decrypted values (see "Config Templates" above). It writes a `manifest.json` into the release tree (`schema_version`, `release` timestamp, resolved `app_refs`/`env_refs` - the actual tag `resolve.py` pulled, never `@latest` - and the desired `apps` list; no secrets, no target identifier, since whoever's reading it is already on that specific host). It then opens an SSH connection per host, pushes the finished release as one tarball (real `.env`, already-rendered config, the manifest, all versioned together), bootstraps networks/directories idempotently, reads the *previous* release's `manifest.json` off `current` and `docker compose down`s any app present there but no longer in the desired set (using `current` before it moves, so that app's last-known compose file/`.env` are still intact - safe even though every release tree already contains every app's compose file regardless of whether the target wants it, since `build_release` copies the whole catalog every time), switches `current` to the new timestamped release, and runs `docker compose pull && docker compose up -d` per desired app directly (no wrapper script on the host at all). Before any of that, it also logs into `ghcr.io` using the Actions run's own `GITHUB_TOKEN`, forwarded over the same SSH connection via stdin (never as a command-line argument) - this is what lets `docker compose pull` reach a private image published from a different repository under the same org/user, as long as that package's own "Manage Actions access" setting grants read to this workflow's repository; `GITHUB_TOKEN` only ever authenticates to `ghcr.io` itself, never a third-party registry, and the login is skipped entirely when no token is forwarded (e.g. every image in play is public). The login targets a throwaway `DOCKER_CONFIG` directory (`mktemp -d` on the host) instead of the host's default `~/.docker/config.json` - a plain `docker login` would leave the short-lived token on disk past this run and silently replace whatever `ghcr.io` credential was already configured there - and that directory is removed in a `finally` block once the pulls finish, even if one of them fails. `.github/actions/renovate/renovate.py` does the same thing, keyed off the same `GH_TOKEN` env var, before its own `docker compose pull`.
+- `.github/actions/deploy/deploy.py` is the deploy entrypoint. It resolves and downloads every ref in `app_refs` (the app bundles, at least one required — flightdeck's own `apps/` catalog is just another entry, not implicit) and merges them into a release tree locally; for each app in the target's `apps` mapping, downloads its `env_refs` (still encrypted), decrypts them with the target's private SOPS age key, writes the plaintext into that app's `.env` in the release tree, and renders that app's `*.tpl` files in place with the decrypted values (see "Config Templates" above). It writes a `manifest.json` into the release tree (`schema_version`, `release` timestamp, resolved `app_refs`/`env_refs` - the actual tag `resolve.py` pulled, never `@latest` - and the desired `apps` list; no secrets, no target identifier, since whoever's reading it is already on that specific host). It then opens an SSH connection per host, pushes the finished release as one tarball (real `.env`, already-rendered config, the manifest, all versioned together), bootstraps networks/directories idempotently, reads the *previous* release's `manifest.json` off `current` and `docker compose down`s any app present there but no longer in the desired set (using `current` before it moves, so that app's last-known compose file/`.env` are still intact - safe even though every release tree already contains every app's compose file regardless of whether the target wants it, since `build_release` copies the whole catalog every time), switches `current` to the new timestamped release, and runs `docker compose pull`, corrects the declared data path owners (see "Data Path Owners" above), and runs `docker compose up -d` per desired app directly (no wrapper script on the host at all). Before any of that, it also logs into `ghcr.io` using the Actions run's own `GITHUB_TOKEN`, forwarded over the same SSH connection via stdin (never as a command-line argument) - this is what lets `docker compose pull` reach a private image published from a different repository under the same org/user, as long as that package's own "Manage Actions access" setting grants read to this workflow's repository; `GITHUB_TOKEN` only ever authenticates to `ghcr.io` itself, never a third-party registry, and the login is skipped entirely when no token is forwarded (e.g. every image in play is public). The login targets a throwaway `DOCKER_CONFIG` directory (`mktemp -d` on the host) instead of the host's default `~/.docker/config.json` - a plain `docker login` would leave the short-lived token on disk past this run and silently replace whatever `ghcr.io` credential was already configured there - and that directory is removed in a `finally` block once the pulls finish, even if one of them fails. `.github/actions/renovate/renovate.py` does the same thing, keyed off the same `GH_TOKEN` env var, before its own `docker compose pull`.
 - `.github/actions/upgrade/upgrade.py` is a third sibling: it upgrades the operating system of each host that opted in through the object form of a `hosts` entry (`address`, `os`, `reboot_at`, optional `via` jump host) and schedules a reboot at that host's `reboot_at` (`HH:MM` on the host's own clock, or `HH:MM Area/City` in an IANA time zone) when one is needed: `apt-get full-upgrade` plus `shutdown -r` on Ubuntu, a downloaded RouterOS version plus a one-shot `/system scheduler` reboot on MikroTik, and on a later night the RouterBOOT firmware written by that scheduled entry right before its reboot. It never touches apps, releases, or vaults. `deploy.py` and `renovate.py` accept both host forms, honour `via`, and skip a target without apps, which exists only for `upgrade`.
-- `.github/actions/deploy/resolve.py`, `.github/actions/deploy/collisions.py`, `.github/actions/deploy/vault.py`, and `.github/actions/deploy/render.py` hold, respectively, the ref-resolution, ciphertext collision-detection, decryption, and template-rendering logic - each with real `unittest` coverage in `.github/actions/deploy/tests/`. Every action's `tests/` directory runs in CI through `.github/workflows/test.yml`, which discovers them on its own, so a new action's tests need no workflow change.
+- `.github/actions/deploy/resolve.py`, `.github/actions/deploy/collisions.py`, `.github/actions/deploy/vault.py`, `.github/actions/deploy/render.py`, and `.github/actions/deploy/owners.py` hold, respectively, the ref-resolution, ciphertext collision-detection, decryption, template-rendering, and data path owner logic - each with real `unittest` coverage in `.github/actions/deploy/tests/`. Every action's `tests/` directory runs in CI through `.github/workflows/test.yml`, which discovers them on its own, so a new action's tests need no workflow change.
 - `.github/actions/encrypt-env/` is a local composite action for rendering `vaults/` manifests from GitHub Secrets/Variables, encrypting them for age recipients, and publishing `.sops.env` as a GitHub Release asset — vault manifests hold only env/secrets, not app selection
 - `.github/actions/deploy/` is a composite action consumer repos call to run `deploy.py` from GitHub Actions over an optional Tailscale connection, without holding any deploy secrets in this repository. It doesn't check anything out itself - `target-manifest` is read from whatever the caller's own preceding `actions/checkout` step already put on disk, and `deploy.py` itself comes along automatically via `$GITHUB_ACTION_PATH`. `.github/actions/renovate/` is the same shape, scoped to `renovate.py` instead.
 

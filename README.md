@@ -36,7 +36,7 @@ The deploy is push-based and runs entirely on the GitHub Actions runner:
 4. Decrypt each app's env with the target's private SOPS age key (a GitHub Secret) and write it straight into that app's `.env` in the release tree.
 5. Render that app's `*.tpl` config files in place, next to its `docker-compose.yml`, using the decrypted values — the same substitution `envsubst` does, run here instead of on the host.
 6. Write a `manifest.json` into the release tree — resolved `app_refs`/`env_refs` (the actual tag pulled, not `@latest`) and the desired app set, no secrets.
-7. Push the finished release (real `.env`, already-rendered config, the manifest, one tarball) to each host over SSH. Before switching `current`, log into `ghcr.io` using the Actions run's own `GITHUB_TOKEN` (forwarded over the same SSH connection via stdin, scoped to a throwaway `DOCKER_CONFIG` directory removed once the pulls finish, rather than the host's default `~/.docker/config.json` - see below), compare the new desired app set against the previous release's `manifest.json` and `docker compose down` anything no longer desired, then switch the `current` symlink and run `docker compose pull && docker compose up -d` per app.
+7. Push the finished release (real `.env`, already-rendered config, the manifest, one tarball) to each host over SSH. Before switching `current`, log into `ghcr.io` using the Actions run's own `GITHUB_TOKEN` (forwarded over the same SSH connection via stdin, scoped to a throwaway `DOCKER_CONFIG` directory removed once the pulls finish, rather than the host's default `~/.docker/config.json` - see below), compare the new desired app set against the previous release's `manifest.json` and `docker compose down` anything no longer desired, then switch the `current` symlink and, per app, run `docker compose pull`, correct the owners of its declared data paths (see [Data path owners](#data-path-owners)), and run `docker compose up -d`.
 
 The `ghcr.io` login (step 7) only ever covers `ghcr.io` itself, not arbitrary private registries — it rides on the Actions run's own `GITHUB_TOKEN`, which is scoped to that one workflow run and only ever authenticates to GHCR, never a third-party registry. This is enough to pull a private image published from a *different* repository under the same org/user (e.g. an app whose own repo publishes `ghcr.io/<org>/<app>`, included in a target's `apps`), as long as that package's own **Package settings → Manage Actions access** grants read to this workflow's repository — `GITHUB_TOKEN` doesn't reach further than that by default. No separate registry credential ever needs to be minted, stored, or rotated as a GitHub Secret.
 
@@ -381,6 +381,20 @@ jobs:
 <!-- x-release-please-end -->
 
 The `@v1.13.0` pin on the `uses:` line only controls which ref this action's own code runs at. `target-manifest`'s own `app_refs` entries are separate and don't have to match it. <!-- x-release-please-version -->
+
+#### Data path owners
+
+A container that does not run as root cannot write to a data directory the deploy has just created. An app lists such paths in its `docker-compose.yml`, relative to its `DATA_DIR`, with a numeric `uid:gid`:
+
+```yaml
+x-flightdeck:
+  data_dir:
+    chown:
+      config: "1000:1000"
+      data: "${PUID}:${PGID}"
+```
+
+The deploy creates missing directories with that owner. If an existing path has another owner, it stops the app, changes the path with everything in it, and starts the app again; otherwise nothing is touched and the app keeps running. This needs an SSH user allowed to change owners, normally `root`; it is tested with GNU coreutils and uutils 0.10 on the host. If the change fails, the app stays stopped: deploy again before the nightly [`renovate`](#renovate), which does not check owners and would start the app on partly changed files. An invalid section fails the deploy before the running release is replaced. The full rules are in `AGENTS.md`, "Data Path Owners".
 
 #### `deploy.yml`
 
