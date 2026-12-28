@@ -1,5 +1,11 @@
 include:
   - ../networks.yml
+# Keep PUID at 1000: only this user can read the files inside the image.
+x-user: &user "${PUID:-1000}:${PGID:-1000}"
+x-flightdeck:
+  data_dir:
+    chown:
+      2fauth: *user
 x-vault-env: &vault-env
   SITE_OWNER: ${ADMIN_MAIL}
   APP_KEY: ${ENCRYPTION_KEY}
@@ -42,6 +48,7 @@ services:
     extends:
       file: ../common.yml
       service: main
+    user: *user
     expose:
       - 8000
     labels:
