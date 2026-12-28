@@ -9,12 +9,24 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 ACTION_DIR = Path(__file__).resolve().parents[1]
 MODULE_PATH = ACTION_DIR / "upgrade.py"
 SPEC = importlib.util.spec_from_file_location("upgrade_entrypoint", MODULE_PATH)
 upgrade = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(upgrade)
+
+BERLIN = ZoneInfo("Europe/Berlin")
+
+
+def clock(hour, minute):
+    return upgrade.clock_time(hour, minute)
+
+
+def utc(*fields):
+    return upgrade.datetime(*fields, tzinfo=upgrade.UTC)
+
 
 UNIT = "flightdeck-upgrade-20261226T000000Z"
 STATUS = f"{upgrade.STATE_DIR}/{UNIT}.status"
@@ -39,6 +51,8 @@ class FakeConnection:
         self.status = status
         self.reboot_required = reboot_required
         self.scheduled = "2026-12-27 03:30 CET\n"
+        self.host_zone = upgrade.UTC
+        self.usec = ""
 
     def run(self, command, hide=False, in_stream=None, warn=False):
         self.commands.append(command)
@@ -54,6 +68,11 @@ class FakeConnection:
             return SimpleNamespace(stdout="" if self.status is None else f"{self.status}\n")
         if command.startswith("test -e /var/run/reboot-required"):
             return SimpleNamespace(stdout="yes\n" if self.reboot_required else "")
+        if command.startswith("date -d @"):
+            epoch = int(command.split("@")[1].split()[0])
+            return SimpleNamespace(stdout=f"{upgrade.datetime.fromtimestamp(epoch, self.host_zone):%H:%M}\n")
+        if command == upgrade.SCHEDULED_USEC:
+            return SimpleNamespace(stdout=self.usec)
         if command == upgrade.SCHEDULED_REBOOT:
             return SimpleNamespace(stdout=self.scheduled)
         if command.startswith("tail "):
@@ -170,6 +189,24 @@ class ScheduleRebootTest(unittest.TestCase):
         self.assertEqual(upgrade.schedule_reboot(fake, "03:30"), "2026-12-27 03:30 CET")
         self.assertIn("shutdown -r 03:30 'flightdeck upgrade'", fake.commands)
 
+    def test_converts_a_zoned_reboot_at_into_the_host_clock(self):
+        fake = FakeConnection(reboot_required=True)
+        fake.usec = f"{int(utc(2026, 12, 28, 4, 0).timestamp()) * 1_000_000}\n"
+        with patch.object(upgrade, "utc_now", return_value=utc(2026, 12, 27, 20, 0)):
+            scheduled = upgrade.schedule_reboot(fake, "05:00 Europe/Berlin")
+
+        self.assertIn("shutdown -r 04:00 'flightdeck upgrade'", fake.commands)
+        self.assertEqual(scheduled, "2026-12-28 05:00 Europe/Berlin")
+
+    def test_converts_for_a_host_in_another_zone(self):
+        fake = FakeConnection(reboot_required=True)
+        fake.host_zone = ZoneInfo("America/New_York")
+        with patch.object(upgrade, "utc_now", return_value=utc(2026, 12, 27, 20, 0)):
+            scheduled = upgrade.schedule_reboot(fake, "05:00 Europe/Berlin")
+
+        self.assertIn("shutdown -r 23:00 'flightdeck upgrade'", fake.commands)
+        self.assertEqual(scheduled, "2026-12-28 05:00 Europe/Berlin")
+
     def test_falls_back_to_reboot_at_when_the_scheduled_time_cannot_be_read(self):
         fake = FakeConnection(reboot_required=True)
         fake.scheduled = ""
@@ -262,6 +299,7 @@ class FakeRouter:
             "/system clock get date": date,
             "/system clock get time": time,
             "/system clock get time-zone-name": "Europe/Berlin",
+            "/system clock get gmt-offset": "3600",
             "/system routerboard get routerboard": routerboard,
             "/system routerboard get current-firmware": firmware[0],
             "/system routerboard get upgrade-firmware": firmware[1],
@@ -313,9 +351,37 @@ class RouterOSClockTest(unittest.TestCase):
 
     def test_next_reboot_is_today_when_still_ahead_otherwise_tomorrow(self):
         now = upgrade.datetime(2026, 12, 26, 2, 0)
-        self.assertEqual(upgrade.next_reboot(now, "04:00"), upgrade.datetime(2026, 12, 26, 4, 0))
-        self.assertEqual(upgrade.next_reboot(now, "01:30"), upgrade.datetime(2026, 12, 27, 1, 30))
-        self.assertEqual(upgrade.next_reboot(upgrade.datetime(2026, 12, 31, 23, 0), "04:00").date().isoformat(), "2027-01-01")
+        self.assertEqual(upgrade.next_reboot(now, clock(4, 0)), upgrade.datetime(2026, 12, 26, 4, 0))
+        self.assertEqual(upgrade.next_reboot(now, clock(1, 30)), upgrade.datetime(2026, 12, 27, 1, 30))
+        self.assertEqual(upgrade.next_reboot(upgrade.datetime(2026, 12, 31, 23, 0), clock(4, 0)).date().isoformat(), "2027-01-01")
+
+
+class RebootAtTimeZoneTest(unittest.TestCase):
+    def test_parses_host_time_and_a_zone(self):
+        self.assertEqual(upgrade.parse_reboot_at("03:30"), (clock(3, 30), None))
+        self.assertEqual(upgrade.parse_reboot_at("05:00 Europe/Berlin"), (clock(5, 0), ZoneInfo("Europe/Berlin")))
+
+    def test_next_reboot_in_a_zone_counts_from_that_zones_date(self):
+        now = utc(2026, 12, 27, 23, 30).astimezone(BERLIN)
+        when = upgrade.next_reboot(now, clock(5, 0))
+        self.assertEqual(when.astimezone(upgrade.UTC), utc(2026, 12, 28, 4, 0))
+
+    def test_a_time_skipped_by_daylight_saving_moves_forward_by_the_gap(self):
+        now = utc(2027, 3, 27, 12, 0).astimezone(BERLIN)
+        when = upgrade.next_reboot(now, clock(2, 30))
+        self.assertEqual(when.astimezone(upgrade.UTC), utc(2027, 3, 28, 1, 30))
+        self.assertEqual(f"{when:%H:%M}", "03:30")
+
+    def test_a_time_repeated_by_daylight_saving_takes_its_first_occurrence(self):
+        now = utc(2027, 10, 30, 12, 0).astimezone(BERLIN)
+        when = upgrade.next_reboot(now, clock(2, 30))
+        self.assertEqual(when.astimezone(upgrade.UTC), utc(2027, 10, 31, 0, 30))
+
+    def test_follows_daylight_saving_in_the_requested_zone(self):
+        winter = upgrade.next_reboot(utc(2027, 1, 10, 12, 0).astimezone(BERLIN), clock(5, 0))
+        summer = upgrade.next_reboot(utc(2027, 7, 10, 12, 0).astimezone(BERLIN), clock(5, 0))
+        self.assertEqual(winter.astimezone(upgrade.UTC).hour, 4)
+        self.assertEqual(summer.astimezone(upgrade.UTC).hour, 3)
 
 
 class UpgradeRouterOSTest(unittest.TestCase):
@@ -356,6 +422,38 @@ class UpgradeRouterOSTest(unittest.TestCase):
 
         self.assertEqual(result["reboot_at"], "2026-12-26 04:00 Europe/Berlin")
         self.assertTrue(any("start-date=dec/26/2026 " in command for command in router.commands))
+
+    def _schedule_zoned(self, router, reboot_at, now):
+        host = {**ROUTER, "reboot_at": reboot_at}
+        with (
+            patch.object(upgrade, "connect", return_value=router),
+            patch.object(upgrade.time, "sleep"),
+            patch.object(upgrade, "utc_now", return_value=now),
+        ):
+            return upgrade.upgrade_host(host, UNIT)
+
+    def test_converts_a_zoned_reboot_at_into_the_routers_clock(self):
+        router = FakeRouter(statuses=["New version is available", "Downloaded, please reboot router to upgrade it"])
+        result = self._schedule_zoned(router, "04:00 UTC", utc(2026, 12, 27, 21, 0))
+
+        self.assertEqual(result["reboot_at"], "2026-12-28 04:00 UTC")
+        self.assertEqual((router.scheduler["start-date"], router.scheduler["start-time"]), ("2026-12-28", "05:00:00"))
+
+    def test_moves_the_routers_date_when_the_conversion_crosses_midnight(self):
+        router = FakeRouter(statuses=["New version is available", "Downloaded, please reboot router to upgrade it"])
+        result = self._schedule_zoned(router, "23:30 UTC", utc(2026, 12, 27, 12, 0))
+
+        self.assertEqual(result["reboot_at"], "2026-12-27 23:30 UTC")
+        self.assertEqual((router.scheduler["start-date"], router.scheduler["start-time"]), ("2026-12-28", "00:30:00"))
+
+    def test_uses_the_fixed_offset_of_a_router_with_a_manual_zone(self):
+        router = FakeRouter(statuses=["New version is available", "Downloaded, please reboot router to upgrade it"])
+        router.values["/system clock get time-zone-name"] = "manual"
+        router.values["/system clock get gmt-offset"] = "-18000"
+        result = self._schedule_zoned(router, "04:00 Europe/Berlin", utc(2026, 12, 27, 12, 0))
+
+        self.assertEqual(result["reboot_at"], "2026-12-28 04:00 Europe/Berlin")
+        self.assertEqual((router.scheduler["start-date"], router.scheduler["start-time"]), ("2026-12-27", "22:00:00"))
 
     def test_does_nothing_but_clean_up_when_already_up_to_date(self):
         router = FakeRouter(latest="7.16.1", statuses=["System is already up to date"])
