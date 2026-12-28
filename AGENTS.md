@@ -163,10 +163,10 @@ Compose silently drops `x-` sections of files loaded through `include:`, so `x-f
 
 ### Container User
 
-An app that uses `data_dir.chown` also sets `user:` explicitly, even when it repeats the default of the image, so that the compose file shows who writes to the data. Both values come from one `x-user` anchor:
+An app that uses `data_dir.chown` also sets `user:` explicitly, so that the compose file shows who writes to the data. Both values come from one `x-user` anchor:
 
 ```yaml
-x-user: &user "${PUID:-5000}:${PGID:-5000}"
+x-user: &user "${PUID:-1000}:${PGID:-1000}"
 x-flightdeck:
   data_dir:
     chown:
@@ -177,8 +177,8 @@ services:
 ```
 
 - **The variables are always `PUID` and `PGID`**, in vaults and in compose files. `UID` and `GID` are reserved by the shell, and `env_file` passes every variable of the app into the container, where some images read `UID`/`GID` as their own settings.
-- **The default is the numeric user of the image**, so a target sets `PUID`/`PGID` only to use another one.
-- **Use a fixed `uid:gid` instead when the image works only as its own user**, for example because its files are readable by that user alone (`twofauth`). A shared `PUID` would stop such an app from starting.
+- **The default is `1000:1000` for every app**, whatever user the image sets, so a target sets `PUID`/`PGID` only to use another one. Check that the image starts as that user.
+- **Some images work only as their own user**, for example because their files are readable by that user alone. If that user is 1000 (`twofauth`), say in a comment that `PUID` must stay so; otherwise use the fixed `uid:gid` of the image.
 - **Do not set `user:` for an image that starts as root and switches to `PUID`/`PGID` itself.** Pass the variables in its environment instead.
 
 ### App-specific vs. shared variables

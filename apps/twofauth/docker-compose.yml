@@ -1,7 +1,7 @@
 include:
   - ../networks.yml
-# Fixed: only this user can read the files inside the image, so no PUID/PGID.
-x-user: &user "1000:1000"
+# Keep PUID at 1000: only this user can read the files inside the image.
+x-user: &user "${PUID:-1000}:${PGID:-1000}"
 x-flightdeck:
   data_dir:
     chown:
