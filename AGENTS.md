@@ -154,9 +154,9 @@ x-flightdeck:
 The key is a path relative to `DATA_DIR`, the value is a numeric `uid:gid`. `.github/actions/deploy/owners.py` implements it:
 
 - **`DATA_DIR` is the boundary**, because the deploy creates it. Absolute paths, `..`, `DATA_DIR` itself (`.`), and paths that go through a symbolic link below it are errors. Data elsewhere, such as a media library on another disk, keeps its owner and is prepared by hand.
-- **Invalid sections fail before the release is switched**, including unknown keys and owners that are not numeric. `:` is what `"${PUID}:${PGID}"` resolves to when the variables are missing.
+- **Invalid sections fail before the release is switched**, including unknown keys, owners that are not numeric or exceed the largest valid id, and paths below something that is not a directory. `:` is what `"${PUID}:${PGID}"` resolves to when the variables are missing.
 - **A missing path is created as a directory.** A single file can be listed too, but has to exist beforehand.
-- **An owner is changed only when the path itself does not match**, recursively, between `pull` and `up`. The whole app is stopped first, so there is downtime only then. If the change fails, the deploy fails and the app stays stopped. The path itself is changed last and only after all of its contents, so the next deploy repeats an incomplete change; plain `chown -R` would change it even after an error.
+- **An owner is changed only when the path itself does not match**, recursively, between `pull` and `up`. The whole app is stopped first, so there is downtime only then. If the change fails, the deploy fails and the app stays stopped until the next deploy or `renovate`. Redeploy before the nightly `renovate` runs: it does not check owners and would start the app on partly changed files. The path itself is changed last and only after all of its contents, so the next deploy repeats an incomplete change; plain `chown -R` would change it even after an error.
 - **The more specific path wins.** Parents are processed before nested paths, whatever their order in the file.
 
 Compose silently drops `x-` sections of files loaded through `include:`, so `x-flightdeck` works only in the app's own compose file, not in a shared template such as `postgres-18.yml`. Forgetting the section is not detected: the container may pass its healthcheck and fail only when it saves data.

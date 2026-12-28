@@ -16,6 +16,8 @@ import shlex
 
 SECTION = "x-flightdeck"
 OWNER_PATTERN = re.compile(r"(0|[1-9][0-9]*):(0|[1-9][0-9]*)")
+# 4294967295 is (uid_t)-1, which chown reserves for "leave unchanged".
+MAX_ID = 4294967294
 
 
 class OwnersError(Exception):
@@ -45,6 +47,8 @@ def parse_owners(compose_config, app):
             raise OwnersError(f"{app}: chown path {path!r} is declared more than once")
         if not isinstance(owner, str) or not OWNER_PATTERN.fullmatch(owner):
             raise OwnersError(f"{app}: owner of {raw_path!r} must be a numeric uid:gid, got {owner!r}")
+        if any(int(number) > MAX_ID for number in owner.split(":")):
+            raise OwnersError(f"{app}: owner of {raw_path!r} must not exceed {MAX_ID}, got {owner!r}")
         owners[path] = owner
     return sorted(owners.items(), key=lambda item: item[0].split("/"))
 
@@ -52,11 +56,24 @@ def parse_owners(compose_config, app):
 def check_path(connection, app, data_dir, path):
     """Refuse a path that goes through a symbolic link: a container can
     replace a directory it owns with a link, and a chown run as root would
-    then reach any file on the host. DATA_DIR itself may be a link."""
+    then reach any file on the host. DATA_DIR itself may be a link.
+
+    Also refuse a path below something that is not a directory, which could
+    not be created. The path itself may be a file."""
     result = connection.run(f"realpath -m -- {shlex.quote(data_dir)} {shlex.quote(f'{data_dir}/{path}')}", hide=True)
     real_data_dir, real_path = result.stdout.splitlines()
     if real_path != f"{real_data_dir}/{path}":
         raise OwnersError(f"{app}: chown path {path!r} goes through a symbolic link to {real_path}")
+    parts = path.split("/")
+    parents = [f"{data_dir}/{'/'.join(parts[:depth])}" for depth in range(1, len(parts))]
+    if parents:
+        result = connection.run(
+            f"for parent in {shlex.join(parents)}; do "
+            'if [ -e "$parent" ] && [ ! -d "$parent" ]; then echo "$parent"; fi; done',
+            hide=True,
+        )
+        if result.stdout.strip():
+            raise OwnersError(f"{app}: chown path {path!r} is below {result.stdout.splitlines()[0]}, not a directory")
 
 
 def load_owners(connection, app, compose_dir, data_dir):

@@ -21,10 +21,11 @@ class FakeHost:
     """Keeps an owner per path and applies the few commands owners.py runs,
     with a change reaching everything below its target."""
 
-    def __init__(self, tree=None, links=None, config=None):
+    def __init__(self, tree=None, links=None, config=None, files=()):
         self.tree = {f"{DATA_DIR}/{path}": owner for path, owner in (tree or {}).items()}
         self.links = links or {}
         self.config = config
+        self.files = [f"{DATA_DIR}/{path}" for path in files]
         self.commands = []
         self.hidden = []
         self.fail_chown = False
@@ -37,6 +38,8 @@ class FakeHost:
             output = json.dumps(self.config)
         elif match := re.fullmatch(r"realpath -m -- (\S+) (\S+)", command):
             output = "\n".join(self.links.get(path, path) for path in match.groups()) + "\n"
+        elif match := re.match(r"for parent in (.+?); do ", command):
+            output = "\n".join(path for path in match[1].split() if path in self.files)
         elif match := re.fullmatch(r"if \[ -e (\S+) \]; then stat .*", command):
             output = self.tree.get(match[1], "")
         elif match := re.fullmatch(r"mkdir -p -- (\S+)", command):
@@ -88,6 +91,14 @@ class ParseOwnersTest(unittest.TestCase):
             with self.subTest(owner=owner), self.assertRaises(owners.OwnersError):
                 owners.parse_owners(section({"data": owner}), "app")
 
+    def test_accepts_ids_up_to_the_largest_valid_one(self):
+        for owner in ("4294967294:0", "0:4294967294"):
+            with self.subTest(owner=owner):
+                self.assertEqual(owners.parse_owners(section({"data": owner}), "app"), [("data", owner)])
+        for owner in ("4294967295:0", "0:4294967295"):
+            with self.subTest(owner=owner), self.assertRaises(owners.OwnersError):
+                owners.parse_owners(section({"data": owner}), "app")
+
     def test_rejects_unknown_keys_and_wrong_shapes(self):
         for value in (
             None,
@@ -114,6 +125,15 @@ class LoadOwnersTest(unittest.TestCase):
         host = FakeHost(config=section({"data": "1000:1000"}), links={f"{DATA_DIR}/data": "/etc"})
         with self.assertRaisesRegex(owners.OwnersError, "symbolic link to /etc"):
             owners.load_owners(host, "app", "/srv/releases/r1/apps/app", DATA_DIR)
+
+    def test_rejects_a_path_below_a_file(self):
+        host = FakeHost(config=section({"data/a/b": "1000:1000"}), files=["data"])
+        with self.assertRaisesRegex(owners.OwnersError, "not a directory"):
+            owners.load_owners(host, "app", "/srv/releases/r1/apps/app", DATA_DIR)
+
+    def test_allows_a_file_as_the_path_itself(self):
+        host = FakeHost(config=section({"conf/app.toml": "1000:1000"}), files=["conf/app.toml"])
+        owners.load_owners(host, "app", "/srv/releases/r1/apps/app", DATA_DIR)
 
     def test_allows_data_dir_itself_to_be_a_link(self):
         links = {DATA_DIR: "/mnt/disk/app", f"{DATA_DIR}/data": "/mnt/disk/app/data"}

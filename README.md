@@ -394,7 +394,7 @@ x-flightdeck:
       data: "${PUID}:${PGID}"
 ```
 
-The deploy creates missing directories with that owner. If an existing path has another owner, it stops the app, changes the path with everything in it, and starts the app again; otherwise nothing is touched and the app keeps running. This needs an SSH user allowed to change owners, normally `root`, and GNU coreutils on the host. An invalid section fails the deploy before the running release is replaced. The full rules are in `AGENTS.md`, "Data Path Owners".
+The deploy creates missing directories with that owner. If an existing path has another owner, it stops the app, changes the path with everything in it, and starts the app again; otherwise nothing is touched and the app keeps running. This needs an SSH user allowed to change owners, normally `root`; it is tested with GNU coreutils and uutils 0.10 on the host. If the change fails, the app stays stopped: deploy again before the nightly [`renovate`](#renovate), which does not check owners and would start the app on partly changed files. An invalid section fails the deploy before the running release is replaced. The full rules are in `AGENTS.md`, "Data Path Owners".
 
 #### `deploy.yml`
 
