@@ -14,8 +14,8 @@ Like deploy.py, this takes a manifest *path* and parses it itself - the
 same shape encrypt-env's render-env.py already uses for vault manifests,
 rather than flattening a target's hosts/apps/path into separate inputs
 the caller has to build. Finding every target and resolving its secrets
-happens in the calling workflow's own matrix (see README's "renovate"
-section), not here - this script never reads a directory or touches
+happens in the calling workflow's own matrix (see this action's
+README), not here - this script never reads a directory or touches
 GitHub Secrets itself.
 
 Reads a JSON config from stdin: {"apps": ["traefik", "rybbit"],

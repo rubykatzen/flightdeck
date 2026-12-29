@@ -12,7 +12,7 @@ manifest, parsed here rather than flattened into separate fields by the
 caller - the same shape encrypt-env's render-env.py already uses for
 vault manifests. `sops_age_key` can't come from that file, since it's a
 secret value, not YAML-safe config - the calling `deploy` action passes
-it separately (see README's "deploy" section for the exact contract).
+it separately (see this action's README for the exact contract).
 """
 import io
 import json
