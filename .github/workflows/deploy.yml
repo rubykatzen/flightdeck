@@ -31,7 +31,7 @@ jobs:
           tailscale-oauth-secret: ${{ secrets.TAILSCALE_OAUTH_SECRET }}
       - name: Notify Telegram
         if: steps.deploy.outputs.deployed == 'true'
-        uses: rubykatzen/baseline/.github/actions/send-telegram-message@v0.19.1
+        uses: rubykatzen/baseline/.github/actions/send-telegram-message@v0.19.2
         with:
           message: ${{ steps.deploy.outputs.telegram-message }}
           telegram-bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
