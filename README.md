@@ -11,6 +11,12 @@ Flightdeck deploys Docker Compose apps to your own servers from GitHub Actions. 
 - **Shared templates** - versioned PostgreSQL, MySQL, MongoDB, ClickHouse, TimescaleDB, Redis, and Gotenberg services
 - **Unattended updates** - nightly image updates and opt-in operating system upgrades
 
+## Scope
+
+Flightdeck covers how software gets to a server and runs there: building, configuring, deploying, and updating Docker apps. A workflow belongs here if it makes sense only for repositories that build or deploy such apps.
+
+Linting, GitHub settings, shared files, and notification tooling that any repository can use belong in [Baseline](https://github.com/rubykatzen/baseline). Flightdeck uses Baseline, never the other way around.
+
 ## Target Server Requirements
 
 - Docker 20.10 or later
