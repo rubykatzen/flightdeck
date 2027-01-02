@@ -1,0 +1,154 @@
+name: Sync container (shared)
+on:
+  workflow_call:
+    inputs:
+      upstream:
+        description: Upstream GitHub repository, as owner/name.
+        required: true
+        type: string
+      version:
+        description: Upstream release to build again. Leave empty to build the missing ones.
+        required: false
+        default: ""
+        type: string
+      telegram-chat-id:
+        description: Telegram chat ID that receives notifications.
+        required: true
+        type: string
+    secrets:
+      telegram-bot-token:
+        required: true
+concurrency:
+  group: sync-${{ github.ref }}
+env:
+  UPSTREAM: ${{ inputs.upstream }}
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare upstream releases with published images
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          package="${GITHUB_REPOSITORY#*/}"
+          package="${package%-container}"
+          latest="$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)"
+          releases="$(gh api --paginate "repos/$UPSTREAM/releases?per_page=100" \
+            --jq '.[] | select((.draft or .prerelease) | not) | [.published_at, .tag_name] | @tsv' | sort | cut -f 2)"
+          if ! published="$(gh api --paginate \
+            "orgs/$GITHUB_REPOSITORY_OWNER/packages/container/$package/versions?per_page=100" \
+            --jq '.[].metadata.container.tags[]' 2> error.log)"; then
+            grep "HTTP 404" error.log || { cat error.log >&2; exit 1; }
+            published=""
+          fi
+          # Everything newer than the oldest published release. With nothing
+          # published yet, start from the upstream latest.
+          missing=""
+          started=""
+          for version in $releases; do
+            if grep -Fx -- "$version" <<< "$published" > /dev/null; then
+              started=true
+            elif [[ -n "$started" ]]; then
+              missing+="$version "
+            fi
+          done
+          [[ -n "$started" ]] || missing="$latest"
+          echo "Upstream: $(xargs <<< "$releases"), latest $latest"
+          echo "Published: $(xargs <<< "$published")"
+          echo "Missing: ${missing:-none}"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            missing="$latest"
+          elif [[ -n "$REQUESTED" ]]; then
+            missing="$REQUESTED"
+          fi
+          {
+            echo "IMAGE=ghcr.io/$GITHUB_REPOSITORY_OWNER/$package"
+            echo "LATEST=$latest"
+            echo "VERSIONS=$missing"
+          } >> "$GITHUB_ENV"
+      - run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+      - name: Build, test and publish the missing versions
+        run: |
+          # The upstream source is the build context, the Dockerfile is ours.
+          build() {
+            local version="$1" source
+            source="$(mktemp -d)"
+            git clone --quiet --depth 1 --branch "$version" "https://github.com/$UPSTREAM.git" "$source" || return 1
+            docker build --pull --build-arg "VERSION=$version" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.version=$version" \
+              -f Dockerfile -t "$IMAGE:$version" "$source"
+          }
+          check() {
+            local container health
+            if [[ "$(docker image inspect -f '{{json .Config.Healthcheck}}' "$1")" == null ]]; then
+              echo "::error::The Dockerfile has no HEALTHCHECK"
+              return 1
+            fi
+            container="$(docker run -d "$1")" || return 1
+            for _ in $(seq 60); do
+              health="$(docker inspect -f '{{.State.Health.Status}}' "$container")"
+              if [[ "$health" != starting ]]; then break; fi
+              sleep 1
+            done
+            docker logs "$container"
+            docker rm -f "$container" > /dev/null
+            echo "Health: $health"
+            [[ "$health" == healthy ]]
+          }
+          failed=""
+          published=""
+          for version in $VERSIONS; do
+            echo "== $version"
+            if ! { build "$version" && check "$IMAGE:$version"; }; then
+              failed+="$version "
+            elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+              if docker push "$IMAGE:$version"; then
+                published+="$version "
+              else
+                failed+="$version "
+              fi
+            fi
+          done
+          echo "PUBLISHED=$published" >> "$GITHUB_ENV"
+          if [[ -n "$failed" ]]; then
+            echo "::error::Failed: $failed"
+            exit 1
+          fi
+      - name: Point latest at the upstream latest
+        if: ${{ !cancelled() && env.LATEST != '' && github.ref == 'refs/heads/main' }}
+        run: |
+          docker pull "$IMAGE:$LATEST"
+          docker tag "$IMAGE:$LATEST" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+      - name: Prepare the notification
+        id: notification
+        if: ${{ !cancelled() && env.PUBLISHED != '' }}
+        run: |
+          # MarkdownV2, in the same format as the other notifications.
+          escape() { printf '%s' "$1" | sed 's/[][\\_*()~`>#+=|{}.!-]/\\&/g'; }
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          {
+            echo "message<<END"
+            echo "*$(escape "$GITHUB_REPOSITORY")* • [Image]($run_url) published • *$(escape "${IMAGE#ghcr.io/}")*"
+            for version in $PUBLISHED; do
+              release_url="https://github.com/$UPSTREAM/releases/tag/${version//)/\\)}"
+              line="• [$(escape "$version")]($release_url)"
+              if [[ "$version" == "$LATEST" ]]; then line+=" • latest"; fi
+              echo "$line"
+            done
+            echo "END"
+          } | tee -a "$GITHUB_OUTPUT"
+      - name: Notify Telegram
+        if: ${{ !cancelled() && env.PUBLISHED != '' }}
+        uses: rubykatzen/baseline/.github/actions/send-telegram-message@v0.19.1
+        with:
+          message: ${{ steps.notification.outputs.message }}
+          telegram-bot-token: ${{ secrets.telegram-bot-token }}
+          telegram-chat-id: ${{ inputs.telegram-chat-id }}
+          parse-mode: MarkdownV2

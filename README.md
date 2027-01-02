@@ -215,6 +215,37 @@ This repository's workflows run them as follows:
 | [`renovate.yml`](.github/workflows/renovate.yml) | Daily at 03:00 UTC, or manually for selected apps |
 | [`upgrade.yml`](.github/workflows/upgrade.yml) | Daily at 01:00 UTC, or manually |
 
+### Building Missing Images
+
+When upstream publishes releases but no container image, build one in a repository of your own. Name it `<software>-container`, in an organization, and add a `Dockerfile` with a `HEALTHCHECK` and this `.github/workflows/sync.yml`:
+
+```yaml
+name: Sync
+on:
+  schedule:
+    - cron: "0 1 * * *"
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Upstream release to build again. Leave empty to build the missing ones.
+        required: false
+jobs:
+  sync:
+    permissions:
+      contents: read
+      packages: write
+    uses: rubykatzen/flightdeck/.github/workflows/sync-container-shared.yml@main
+    with:
+      upstream: owner/software
+      version: ${{ inputs.version }}
+      telegram-chat-id: ${{ vars.TELEGRAM_CHAT_ID }}
+    secrets:
+      telegram-bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+```
+
+[`sync-container-shared.yml`](.github/workflows/sync-container-shared.yml) builds the upstream releases that have no image yet, with the upstream source as the build context and the release tag in the `VERSION` build argument. It waits for each image to become healthy, publishes it as `ghcr.io/<organization>/<software>` with the same tag, points `latest` at the upstream latest release, and sends a Telegram message. The first run builds only the latest release. Outside `main`, including pull requests, nothing is published. Schedule it before `renovate`, which then delivers the new image.
+
 ## Additional Resources
 
 - [AGENTS.md](AGENTS.md) - architecture and conventions, for developers and AI agents
