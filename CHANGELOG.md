@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.0](https://github.com/rubykatzen/flightdeck/compare/v1.14.0...v1.15.0) (2027-01-02)
+
+
+### Features
+
+* add a shared workflow that builds missing container images ([#279](https://github.com/rubykatzen/flightdeck/issues/279)) ([2211e82](https://github.com/rubykatzen/flightdeck/commit/2211e824676960c1be327ad99f8c13fb920afb14))
+
 ## [1.14.0](https://github.com/rubykatzen/flightdeck/compare/v1.13.0...v1.14.0) (2026-12-28)
 
 
