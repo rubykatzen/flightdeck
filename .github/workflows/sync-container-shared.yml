@@ -130,13 +130,18 @@ jobs:
         id: notification
         if: ${{ !cancelled() && env.PUBLISHED != '' }}
         run: |
+          # MarkdownV2, in the same format as the other notifications.
+          escape() { printf '%s' "$1" | sed 's/[][\\_*()~`>#+=|{}.!-]/\\&/g'; }
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           {
             echo "message<<END"
-            echo "🐳 New image: ${IMAGE#ghcr.io/}"
+            echo "*$(escape "$GITHUB_REPOSITORY")* • [Image]($run_url) published • *$(escape "${IMAGE#ghcr.io/}")*"
             for version in $PUBLISHED; do
-              echo "$version: https://github.com/$UPSTREAM/releases/tag/$version"
+              release_url="https://github.com/$UPSTREAM/releases/tag/${version//)/\\)}"
+              line="• [$(escape "$version")]($release_url)"
+              if [[ "$version" == "$LATEST" ]]; then line+=" • latest"; fi
+              echo "$line"
             done
-            echo "Upstream latest: $LATEST"
             echo "END"
           } | tee -a "$GITHUB_OUTPUT"
       - name: Notify Telegram
@@ -146,3 +151,4 @@ jobs:
           message: ${{ steps.notification.outputs.message }}
           telegram-bot-token: ${{ secrets.telegram-bot-token }}
           telegram-chat-id: ${{ inputs.telegram-chat-id }}
+          parse-mode: MarkdownV2
